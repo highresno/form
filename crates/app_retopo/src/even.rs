@@ -1,14 +1,13 @@
 //! The model with even triangles, small enough for the quads that will be laid over it.
 
-use crate::surf::{Surf, next, prev};
+use crate::surf::{Surf, next};
 use app_mesh::{Bvh, NONE};
-use glam::{DVec3, Vec3};
+use glam::DVec3;
 use rayon::prelude::*;
 
 /// The surface it must stay on.
 pub struct Ground<'a> {
     pub tree: &'a Bvh,
-    pub points: &'a [Vec3],
     pub triangles: &'a [[u32; 3]],
     /// How long edges should be, at every point of the surface.
     pub size: Vec<f32>,

@@ -330,6 +330,8 @@ impl<'a> Laying<'a> {
 
     /// Solves, takes those that are nearest to a whole number and holds them there, and solves again.
     fn solve(&self, sizes: &[[f64; 2]]) -> Option<Vec<f64>> {
+        let clock = std::time::Instant::now();
+        let mut rounds = 0;
         let (mut solver, mut right) = self.equations(sizes);
         if !solver.prepare() {
             return None;
@@ -340,15 +342,15 @@ impl<'a> Laying<'a> {
             while !open.is_empty() {
                 let away = |i: usize| (x[i] - x[i].round()).abs();
                 open.sort_unstable_by(|a, b| away(*a).total_cmp(&away(*b)));
-                let sure = open.iter().take_while(|&&i| away(i) < 0.03).count();
-                let take = sure.max(open.len().div_ceil(12)).min(open.len());
+                let sure = open.iter().take_while(|&&i| away(i) < 0.06).count();
+                let take = sure.max(open.len().div_ceil(7)).min(open.len());
                 let mut held: Vec<usize> = Vec::new();
                 for i in open.drain(..take) {
                     held.push(i);
                 }
                 let all_there = held.iter().all(|&i| away(i) < 1e-4);
                 for &i in &held {
-                    solver.add(i, i, FIXED);
+                    solver.hold(i, FIXED);
                     right[i] += FIXED * x[i].round();
                 }
                 if all_there && open.is_empty() {
@@ -358,8 +360,10 @@ impl<'a> Laying<'a> {
                     return None;
                 }
                 x = solver.solve(&right);
+                rounds += 1;
             }
         }
+        log::debug!("{} unknown, solved {rounds} times in {:?}", self.count, clock.elapsed());
         Some(x)
     }
 }

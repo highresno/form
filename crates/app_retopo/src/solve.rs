@@ -10,11 +10,12 @@ pub struct Solver {
     entries: Vec<Triplet<usize, usize, f64>>,
     order: Option<SymbolicLlt<usize>>,
     ready: Option<Llt<usize, f64>>,
+    matrix: Option<SparseColMat<usize, f64>>,
 }
 
 impl Solver {
     pub fn new(size: usize) -> Self {
-        Self { size, entries: Vec::with_capacity(size * 5), order: None, ready: None }
+        Self { size, entries: Vec::with_capacity(size * 5), order: None, ready: None, matrix: None }
     }
 
     /// Adds to one place, and to its mirror.
@@ -34,8 +35,21 @@ impl Solver {
         }
     }
 
+    /// Pulls one number harder towards what `right` says, after `prepare`.
+    pub fn hold(&mut self, i: usize, weight: f64) {
+        if let Some(m) = &mut self.matrix
+            && let Some(x) = m.get_mut(i, i)
+        {
+            *x += weight;
+        }
+    }
+
     pub fn prepare(&mut self) -> bool {
-        let Ok(matrix) = SparseColMat::try_new_from_triplets(self.size, self.size, &self.entries) else { return false };
+        if self.matrix.is_none() {
+            self.matrix = SparseColMat::try_new_from_triplets(self.size, self.size, &self.entries).ok();
+            self.entries = Vec::new();
+        }
+        let Some(matrix) = &self.matrix else { return false };
         if self.order.is_none() {
             self.order = SymbolicLlt::try_new(matrix.symbolic(), Side::Lower).ok();
         }

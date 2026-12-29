@@ -3,16 +3,21 @@
 
 mod even;
 mod field;
+mod guide;
 mod map;
+mod mirror;
 mod pull;
 mod reach;
 mod solve;
+pub mod steps;
 mod surf;
 mod tidy;
 
 use app_mesh::{Bvh, NONE, QuadMesh, Source};
-use glam::DVec3;
+use glam::{DVec3, Vec3};
 use serde::{Deserialize, Serialize};
+pub use solve::Solver;
+pub use steps::Step;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
@@ -33,7 +38,7 @@ impl Default for Settings {
 
 /// A part of the model by itself, with its own tree.
 pub struct Piece {
-    pub points: Vec<glam::Vec3>,
+    pub points: Vec<Vec3>,
     pub triangles: Vec<[u32; 3]>,
     pub tree: Bvh,
 }
@@ -60,13 +65,128 @@ impl Piece {
         Self { points, triangles, tree }
     }
 
+    pub fn bounds(&self) -> [Vec3; 2] {
+        self.points.iter().fold([Vec3::INFINITY, Vec3::NEG_INFINITY], |[a, b], p| [a.min(*p), b.max(*p)])
+    }
+
+    /// The side of the plane where the axis grows.
+    fn half(&self, axis: usize, at: f32) -> Self {
+        let [low, high] = self.bounds();
+        let near = (high - low).max_element() * 1e-5;
+        let (all, triangles) = mirror::half(&self.points, &self.triangles, axis, at, near);
+        let mut number = vec![NONE; all.len()];
+        let mut points = Vec::new();
+        let triangles: Vec<[u32; 3]> = triangles
+            .iter()
+            .map(|t| {
+                t.map(|i| {
+                    if number[i as usize] == NONE {
+                        number[i as usize] = points.len() as u32;
+                        points.push(all[i as usize]);
+                    }
+                    number[i as usize]
+                })
+            })
+            .collect();
+        let tree = Bvh::new(&points, &triangles);
+        Self { points, triangles, tree }
+    }
+
     pub fn area(&self) -> f64 {
         let at = |i: u32| self.points[i as usize].as_dvec3();
         self.triangles.iter().map(|t| (at(t[1]) - at(t[0])).cross(at(t[2]) - at(t[0])).length() / 2.0).sum()
     }
 }
 
-pub fn remesh(piece: &Piece, part: u32, settings: &Settings) -> Option<QuadMesh> {
+/// Lays quads over a part. `mirrors`: planes it is the same on both sides of, as an axis and a place on it.
+pub fn remesh(piece: &Piece, part: u32, settings: &Settings, steps: &[Step], mirrors: &[(usize, f32)]) -> Option<QuadMesh> {
+    let [low, high] = piece.bounds();
+    let size = (high - low).max_element();
+    let through: Vec<(usize, f32)> = mirrors
+        .iter()
+        .copied()
+        .filter(|&(axis, at)| at > low[axis] + size * 1e-3 && at < high[axis] - size * 1e-3)
+        .collect();
+    let own;
+    let mut piece = piece;
+    if !through.is_empty() {
+        let mut now = piece.half(through[0].0, through[0].1);
+        for &(axis, at) in &through[1..] {
+            now = now.half(axis, at);
+        }
+        own = now;
+        piece = &own;
+    }
+    let mut wanted = settings.clone();
+    wanted.quads = (settings.quads >> through.len()).max(4);
+    let steps: Vec<Step> = steps
+        .iter()
+        .flat_map(|s| {
+            let mut all = vec![s.clone()];
+            for &(axis, at) in mirrors {
+                let more: Vec<Step> = all.iter().map(|s| s.mirrored(axis, at)).collect();
+                all.extend(more);
+            }
+            all
+        })
+        .collect();
+    // Now and then a grid folds over itself. A little finer, it does not.
+    let mut best: Option<(usize, QuadMesh)> = None;
+    for finer in [1.0, 1.25, 1.6, 2.2] {
+        let settings = Settings { quads: (f64::from(wanted.quads) * finer) as u32, ..wanted.clone() };
+        let Some(mesh) = lay(piece, part, &settings, &steps) else { continue };
+        let faults = faults(&mesh, piece);
+        if best.as_ref().is_none_or(|b| faults < b.0) {
+            best = Some((faults, mesh));
+        }
+        if best.as_ref().is_some_and(|b| b.0 == 0) || settings.quads > 4000 {
+            break;
+        }
+    }
+    let (_, mut mesh) = best?;
+    for &(axis, at) in through.iter().rev() {
+        mirror::double(&mut mesh, axis, at, size * 1e-3);
+    }
+    Some(mesh)
+}
+
+/// Quads that lie on their back, triangles, and holes that the model does not have.
+fn faults(mesh: &QuadMesh, piece: &Piece) -> usize {
+    let normals = mesh.point_normals();
+    let folds = (0..mesh.faces.len())
+        .filter(|&f| {
+            let n = mesh.area_normal(f);
+            let over = piece.tree.nearest(mesh.center(f)).is_some_and(|near| {
+                let own = app_mesh::triangle_normal(piece.triangles[near.triangle as usize].map(|i| piece.points[i as usize]));
+                own.dot(n) < -0.2 * n.length()
+            });
+            over || QuadMesh::corners(&mesh.faces[f]).iter().all(|&v| n.dot(normals[v as usize]) < 0.0)
+        })
+        .count();
+    let rims = |ends: &[[u32; 2]], points: usize| {
+        let mut seen = vec![false; points];
+        ends.iter().flatten().for_each(|&i| seen[i as usize] = true);
+        seen.iter().filter(|s| **s).count()
+    };
+    let edges = mesh.edges();
+    let open: Vec<[u32; 2]> =
+        edges.ends.iter().zip(&edges.faces).filter(|(_, f)| f[1] == NONE).map(|(e, _)| *e).collect();
+    let is_closed = surf::Surf::new(piece.points.iter().map(|p| p.as_dvec3()).collect(), piece.triangles.clone())
+        .twin
+        .iter()
+        .all(|t| *t != NONE);
+    folds * 4 + mesh.faces.len() - mesh.quad_count() + if is_closed { rims(&open, mesh.points.len()) } else { 0 }
+}
+
+/// How the quads are shared between the parts: small parts get more than their area says.
+pub fn share(pieces: &[&Piece], quads: u32) -> Vec<u32> {
+    let weight: Vec<f64> = pieces.iter().map(|p| p.area().powf(0.7)).collect();
+    let whole: f64 = weight.iter().sum::<f64>().max(1e-300);
+    let least = (f64::from(quads) / 2.0 / pieces.len().max(1) as f64).clamp(10.0, 40.0);
+    weight.iter().map(|w| (f64::from(quads) * w / whole).max(least) as u32).collect()
+}
+
+fn lay(piece: &Piece, part: u32, settings: &Settings, steps: &[Step]) -> Option<QuadMesh> {
     let clock = std::time::Instant::now();
     let area = piece.area();
     if area <= 0.0 {
@@ -80,30 +200,59 @@ pub fn remesh(piece: &Piece, part: u32, settings: &Settings) -> Option<QuadMesh>
     s.drop_small_sharp(quad * 1.5);
     s.find_corners(quad * 0.3);
     let detail = f64::from(settings.detail.clamp(0.0, 1.0));
+    // Many quads need fewer triangles under each.
+    let coarse = if settings.quads > 2500 { 0.5 } else { 0.38 };
     let shortest = quad * (0.34 - 0.26 * detail);
-    s.size = even::sizes(&s, quad * 0.38, shortest, 0.5);
+    s.size = even::sizes(&s, quad * coarse, shortest, 0.5);
     let ground = even::Ground {
         tree: &piece.tree,
-        points: &piece.points,
         triangles: &piece.triangles,
         size: s.size[..piece.points.len()].iter().map(|x| *x as f32).collect(),
     };
     even::even_out(&mut s, &ground, 5);
-    log::debug!("{:?} even: {} triangles, {} sharp, {} corners {:?}", clock.elapsed(), s.f.len(), s.sharp.iter().filter(|x| **x).count(), s.corner.iter().filter(|x| **x).count(), s.fault());
-    if std::env::var("DENSE").is_ok() {
-        let faces: Vec<[u32; 4]> = s.f.iter().map(|t| [t[0], t[1], t[2], NONE]).collect();
-        return Some(QuadMesh { points: s.p.iter().map(|p| p.as_vec3()).collect(), part: vec![part; faces.len()], faces });
+    log::debug!("{:?} even: {} triangles", clock.elapsed(), s.f.len());
+    let near = |line: &[Vec3]| line.iter().any(|p| piece.tree.nearest(*p).is_some_and(|n| f64::from(n.distance) < quad * 0.5));
+    let mut pulls = Vec::new();
+    for step in steps {
+        if let Step::Guide { line, firm } = step
+            && near(line)
+        {
+            if *firm {
+                guide::press_in(&mut s, line, quad, &piece.tree);
+            } else {
+                guide::pulls(&s, line, quad * 1.5, 30.0, &mut pulls);
+            }
+        }
+    }
+    if steps.iter().any(|s| matches!(s, Step::Guide { firm: true, .. })) {
+        s.find_corners(quad * 0.3);
     }
     let bend = field::Bend::new(&s, (6.0 - 5.0 * detail) as usize);
-    let field = field::grow(&s, &bend, &[], quad);
+    let field = field::grow(&s, &bend, &pulls, quad);
     log::debug!("{:?} field: {} odd points", clock.elapsed(), field.odd_points(&s).iter().filter(|o| **o).count());
-    let wishes = reach::Wishes { count: f64::from(settings.quads), around: f64::from(settings.around), finer: None };
+    let denser: Vec<(&[Vec3], f32, f32)> = steps
+        .iter()
+        .filter_map(|s| if let Step::Density { path, radius, finer } = s { Some((&path[..], *radius, *finer)) } else { None })
+        .collect();
+    let finer = (!denser.is_empty()).then(|| {
+        let one = |f: &[u32; 3]| {
+            let mid = f.map(|v| s.at(v)).iter().sum::<DVec3>().as_vec3() / 3.0;
+            let all = denser.iter().map(|(path, radius, finer)| {
+                let t = (1.5 - 1.5 * steps::from_path(path, mid) / radius).clamp(0.0, 1.0);
+                f64::from(finer.max(0.05).powf(t))
+            });
+            all.product::<f64>().clamp(0.15, 6.0)
+        };
+        s.f.iter().map(one).collect()
+    });
+    let wishes = reach::Wishes { count: f64::from(settings.quads), around: f64::from(settings.around), finer };
     let sizes = reach::reach(&s, &field, &bend, &wishes);
     log::debug!("{:?} sizes", clock.elapsed());
     let map = map::lay(&s, &field, &sizes, &[])?;
     log::debug!("{:?} map", clock.elapsed());
     let mut out = pull::pull(s, map);
     tidy::join_up(&mut out);
+    tidy::pair_triangles(&mut out);
     tidy::relax(&mut out, &piece.tree, 6);
     log::debug!("{:?} done: {} faces", clock.elapsed(), out.faces.len());
     Some(tidy::finish(out, part))

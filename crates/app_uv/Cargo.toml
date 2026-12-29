@@ -1,0 +1,19 @@
+[package]
+name = "app_uv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+app_mesh.workspace = true
+app_retopo.workspace = true
+glam.workspace = true
+rayon.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+image.workspace = true

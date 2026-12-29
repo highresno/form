@@ -75,6 +75,98 @@ pub fn join_up(out: &mut Pulled) {
     }
 }
 
+/// Two triangles that are apart walk towards each other through the quads between them and become one quad.
+pub fn pair_triangles(out: &mut Pulled) {
+    for _ in 0..200 {
+        let mut side: HashMap<(u32, u32), u32> = HashMap::new();
+        for (f, face) in out.faces.iter().enumerate() {
+            let c = QuadMesh::corners(face);
+            (0..c.len()).for_each(|i| {
+                side.insert((c[i], c[(i + 1) % c.len()]), f as u32);
+            });
+        }
+        let is_triangle = |f: usize| out.faces[f][3] == NONE;
+        // The shortest way from one triangle to another.
+        let mut best: Option<Vec<usize>> = None;
+        for start in (0..out.faces.len()).filter(|&f| is_triangle(f)) {
+            let mut from = HashMap::from([(start, start)]);
+            let mut queue = std::collections::VecDeque::from([start]);
+            while let Some(f) = queue.pop_front() {
+                if f != start && is_triangle(f) {
+                    let mut way = vec![f];
+                    while way.last() != Some(&start) {
+                        way.push(from[&way[way.len() - 1]]);
+                    }
+                    if best.as_ref().is_none_or(|b| way.len() < b.len()) {
+                        way.reverse();
+                        best = Some(way);
+                    }
+                    break;
+                }
+                let c = QuadMesh::corners(&out.faces[f]);
+                for i in 0..c.len() {
+                    let Some(&g) = side.get(&(c[(i + 1) % c.len()], c[i])) else { continue };
+                    if let std::collections::hash_map::Entry::Vacant(e) = from.entry(g as usize) {
+                        e.insert(f);
+                        queue.push_back(g as usize);
+                    }
+                }
+            }
+        }
+        let Some(way) = best else { return };
+        for step in way.windows(2) {
+            let (f, g) = (step[0], step[1]);
+            let [a, b, c, _] = out.faces[f];
+            if out.faces[g][3] == NONE {
+                break;
+            }
+            // The next triangle on the way, to know which side to leave by.
+            let after = way.iter().position(|&w| w == g).and_then(|i| way.get(i + 1)).copied();
+            let shared = [(a, b, c), (b, c, a), (c, a, b)].into_iter().find(|&(x, y, _)| {
+                let q = out.faces[g];
+                (0..4).any(|i| q[i] == y && q[(i + 1) % 4] == x)
+            });
+            let (Some((x, y, z)), Some(after)) = (shared, after) else { return };
+            let i = out.faces[g].iter().position(|&v| v == y).unwrap_or(0);
+            let (p, q) = (out.faces[g][(i + 2) % 4], out.faces[g][(i + 3) % 4]);
+            let next = QuadMesh::corners(&out.faces[after]).to_vec();
+            let leaves = |t: &[u32; 3]| {
+                (0..3).any(|i| {
+                    let (u, v) = (t[i], t[(i + 1) % 3]);
+                    (0..next.len()).any(|k| next[k] == v && next[(k + 1) % next.len()] == u)
+                })
+            };
+            // Five corners in a ring: z x p q y. One is cut off as the new triangle.
+            let ring = [z, x, p, q, y];
+            let cut = (0..5)
+                .map(|k| {
+                    let at = |o: usize| ring[(k + o) % 5];
+                    ([at(0), at(1), at(2)], [at(0), at(2), at(3), at(4)])
+                })
+                .filter(|(t, _)| leaves(t))
+                .max_by(|a, b| shape(out, &a.0, &a.1).total_cmp(&shape(out, &b.0, &b.1)));
+            let Some((t, r)) = cut else { return };
+            out.faces[f] = r;
+            out.faces[g] = [t[0], t[1], t[2], NONE];
+        }
+        join_up(out);
+    }
+}
+
+/// How square the worst corner is.
+fn shape(out: &Pulled, triangle: &[u32; 3], quad: &[u32; 4]) -> f64 {
+    let least = |c: &[u32]| {
+        let n = c.len();
+        (0..n)
+            .map(|i| {
+                let [a, b, d] = [(i + n - 1) % n, i, (i + 1) % n].map(|k| out.points[c[k] as usize]);
+                (b - a).normalize_or_zero().cross((d - b).normalize_or_zero()).length()
+            })
+            .fold(1.0, f64::min)
+    };
+    least(quad) + 0.5 * least(triangle)
+}
+
 /// Spreads the free points evenly and lays them on the model again.
 pub fn relax(out: &mut Pulled, tree: &Bvh, rounds: usize) {
     let mut near: Vec<Vec<u32>> = vec![Vec::new(); out.points.len()];

@@ -14,16 +14,18 @@ fn main() {
     let turn: f32 = args.get(3).and_then(|t| t.parse().ok()).unwrap_or(30.0);
     let only: Option<usize> = args.get(4).and_then(|t| t.parse().ok());
     let pieces: Vec<Piece> = (0..source.parts.len()).map(|i| Piece::new(&source, i)).collect();
-    let whole: f64 = pieces.iter().map(Piece::area).sum();
+    let shares = app_retopo::share(&pieces.iter().collect::<Vec<_>>(), quads as u32);
+    let mirrors: Vec<(usize, f32)> = std::env::var("MIRROR").map_or(vec![], |m| m.chars().map(|c| ("xyz".find(c).unwrap_or(0), 0.0)).collect());
+    let steps: Vec<app_retopo::Step> = std::env::var("STEPS").ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     let mut mesh = QuadMesh::default();
     for (i, piece) in pieces.iter().enumerate() {
         if only.is_some_and(|o| o != i) {
             continue;
         }
-        let own = (quads * piece.area() / whole).max(24.0) as u32;
+        let own = shares[i];
         let own = if only.is_some() { quads as u32 } else { own };
         let clock = std::time::Instant::now();
-        let Some(m) = remesh(piece, i as u32, &Settings { quads: own, ..Settings::default() }) else {
+        let Some(m) = remesh(piece, i as u32, &Settings { quads: own, ..Settings::default() }, &steps, &mirrors) else {
             println!("part {i} failed");
             continue;
         };

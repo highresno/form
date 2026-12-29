@@ -291,7 +291,7 @@ impl Surf {
         self.out.push(NONE);
         let is_sharp = self.sharp[h as usize];
         // a b c becomes a m c, and m b c is new.
-        let mut half = |s: &mut Self, h: u32| -> [u32; 2] {
+        let half = |s: &mut Self, h: u32| -> [u32; 2] {
             let (n, c) = (next(h), s.from(prev(h)));
             let b = s.to(h);
             let new = s.f.len() as u32 * 3;
@@ -522,6 +522,7 @@ impl Surf {
     }
 
     /// What must always be true. For the tests.
+    #[cfg(test)]
     pub fn fault(&self) -> Option<String> {
         for h in 0..self.twin.len() as u32 {
             if self.is_dead(h as usize / 3) {

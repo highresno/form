@@ -95,6 +95,19 @@ dependencies = [
  "log",
  "rayon",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "app_uv"
+version = "0.1.0"
+dependencies = [
+ "app_mesh",
+ "app_retopo",
+ "glam",
+ "image",
+ "rayon",
+ "serde",
 ]
 
 [[package]]

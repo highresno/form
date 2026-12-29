@@ -153,7 +153,8 @@ pub fn grow(s: &Surf, bend: &Bend, pulls: &[Pull], length: f64) -> Field {
             }
             let o = g as usize / 3;
             // Over a sharp edge the surfaces know little of each other.
-            let loose = if s.sharp[h as usize] { 0.02 } else { 1.0 };
+            let bends = s.normal(f).dot(s.normal(o)) < 0.8;
+            let loose = if s.sharp[h as usize] && bends { 0.02 } else { 1.0 };
             let w = loose * (s.length(h).powi(2) * 1.5 / (areas[f] + areas[o]).max(1e-30)).min(20.0);
             let r = four(carry(s, &base, h));
             for k in 0..2 {
@@ -168,10 +169,7 @@ pub fn grow(s: &Surf, bend: &Bend, pulls: &[Pull], length: f64) -> Field {
         }
     }
     let mut z = vec![DVec2::ZERO; count];
-    let bad = (0..count).filter(|&f| !wish[f].is_finite() || !force[f].is_finite() || !(areas[f] > 0.0)).count();
-    let ready = solver.prepare();
-    log::debug!("field: {bad} bad, ready {ready}, {:?}", (0..count).filter(|&f| !wish[f].is_finite() || !(areas[f] > 0.0)).take(3).map(|f| (wish[f], force[f], areas[f], bend.normals[f], bend.form(s, &base, f))).collect::<Vec<_>>());
-    if ready {
+    if solver.prepare() {
         for _ in 0..12 {
             let mut right = vec![0.0; count * 2];
             for f in 0..count {
