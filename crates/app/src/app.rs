@@ -149,6 +149,8 @@ pub struct App {
     pub copied_mask: Option<(Spot, app_project::Mask)>,
     /// The layers that show what is in them.
     pub open_layers: std::collections::HashSet<u64>,
+    /// Where what he drags from the asset browser would lie.
+    pub aim: Option<app_engine::Aim>,
     pub shelf: crate::shelf::Pictures,
     /// His own recipes, with the files they lie in.
     pub own: Vec<(PathBuf, app_project::OwnRecipe)>,
@@ -245,6 +247,7 @@ impl App {
             copied_mask: None,
             last_pick: None,
             open_layers: Default::default(),
+            aim: None,
             shelf: crate::shelf::Pictures::new(&cc.egui_ctx),
             own: crate::own::read(),
             thumbs: Default::default(),

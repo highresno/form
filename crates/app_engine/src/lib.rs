@@ -12,7 +12,7 @@ mod view;
 pub use gpu::{Gpu, Tex};
 pub use library::{Entry, Library, Pictures};
 pub use stack::Seen;
-pub use view::{Around, Channel, Line, Look, Mode, Scene, View};
+pub use view::{Aim, Around, Channel, Line, Look, Mode, Scene, View};
 
 use app_mesh::Bvh;
 use app_project::{Bake, Model, Project, Spot, Stroke, Surface};
@@ -443,7 +443,7 @@ impl Engine {
         let normal = if finished { &self.stack.out.as_ref()?[2] } else { &self.grey };
         let rough = self.gpu.square(maps.size, F::Rgba8Unorm);
         let out = self.gpu.square(maps.size, F::Rgba8Unorm);
-        let mut numbers = [0.0; 36];
+        let mut numbers = [0.0; view::VIEW];
         numbers[20] = f32::from(u8::from(finished));
         let mut e = self.gpu.begin();
         let mut what: Vec<gpu::Give> = (0..15).map(|_| gpu::Give::Nothing).collect();

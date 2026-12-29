@@ -1,6 +1,7 @@
 //! Form: quads, baking and painting in one window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod aim;
 mod app;
 mod bar;
 mod camera;

@@ -332,6 +332,8 @@ pattern.chips = Chips
 pattern.splatter = Splatter
 
 # The shelf
+aim.whole = Whole model
+aim.picked = Selection
 shelf.looks = Looks
 shelf.materials = Materials
 shelf.wear = Wear
@@ -517,6 +519,7 @@ keys.pick_none = Deselect
 keys.pick_all = Select all
 keys.pick_turn = Invert selection
 keys.pick_mask = Select what a mask shows
+keys.whole = Material on the whole model
 keys.fill = Fill with front or back colour
 keys.mask_link = Link a mask to a layer
 keys.group = Group layers

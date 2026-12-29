@@ -88,7 +88,7 @@ impl App {
         let eye = self.eye(rect, size);
         self.space_eye = Some(eye);
         self.draw_space(ui, &eye);
-        self.over(ui, &eye, r.contains_pointer());
+        self.over(ui, &eye, r.contains_pointer() && !self.shelf.is_carrying);
         if self.clean {
             return;
         }
@@ -288,7 +288,7 @@ impl App {
             }
             Workspace::Bake => (look.mode, look.channel) = (Mode::Map, self.map),
             Workspace::Paint => {
-                look.picked = true;
+                (look.picked, look.aim) = (true, self.aim);
                 (look.mode, look.channel) = self.channel.map_or((Mode::Finished, Channel::Color), |c| (Mode::Map, c));
                 if self.sees_alone() {
                     (look.mode, look.channel) = (Mode::Map, Channel::Mask);
@@ -605,7 +605,7 @@ impl App {
         if let Some(id) = self.pictures[1].draw(&mut self.engine, &self.render, &scene, true, &state) {
             ui.painter().image(id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
-        if let (true, Some(at)) = (r.contains_pointer(), self.held_at(ui))
+        if let (true, Some(at)) = (r.contains_pointer() && !self.shelf.is_carrying, self.held_at(ui))
             && matches!(self.now_tool(), Tool::Brush | Tool::Eraser)
         {
             // As large as it is there: how much of the map one length of the model takes.

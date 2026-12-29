@@ -1,6 +1,7 @@
 //! What is ready to use: whole looks, materials, wear, filters, and the library.
 
 use crate::app::App;
+use app_engine::Aim;
 use app_labels::{label, of};
 use app_project::{Decal, Layer, Preset, shelf};
 use app_ui_kit::tokens::{self, Type};
@@ -40,6 +41,9 @@ pub struct Pictures {
     from: Receiver<Made>,
     to: Sender<Made>,
     pub tab: Tab,
+    /// He no longer wants to put down what he drags.
+    let_go: bool,
+    pub is_carrying: bool,
     /// The recipe that is given a name.
     pub renaming: Option<(usize, String)>,
     all: app_project::Shelf,
@@ -86,6 +90,8 @@ impl Pictures {
             from,
             to,
             tab: Tab::default(),
+            let_go: false,
+            is_carrying: false,
             renaming: None,
             all: shelf(),
         }
@@ -140,6 +146,7 @@ struct Card {
     does: Does,
 }
 
+#[derive(Clone)]
 enum Does {
     /// Every layer, in place of those that are there.
     Look(Vec<Layer>),
@@ -149,6 +156,10 @@ enum Does {
     Own(usize),
     /// Keeps what the chosen layer has.
     Keep,
+}
+
+fn adjusting(filters: Vec<app_project::Filter>) -> Vec<Layer> {
+    filters.into_iter().map(|f| Layer { filters: vec![f.clone()], ..Layer::adjust(f.kind) }).collect()
 }
 
 impl App {
@@ -185,7 +196,11 @@ impl App {
         }
         let rest = ui.max_rect().with_min_y(ui.max_rect().min.y + tokens::SPACE_2);
         let mut own = ui.new_child(egui::UiBuilder::new().max_rect(rest));
-        let (mut chosen, mut put, mut drop) = (None, None, None);
+        let (mut chosen, mut put, mut drop, mut laid, mut aim) = (None, None, None, None, None);
+        if !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+            self.shelf.let_go = false;
+        }
+        self.shelf.is_carrying = false;
         let cards = self.cards(ui.ctx());
         ScrollArea::vertical().id_salt(("shelf", self.shelf.tab as u8)).auto_shrink([false, false]).show(
             &mut own,
@@ -200,27 +215,38 @@ impl App {
                     for (i, card) in row.iter().enumerate() {
                         let rect = Rect::from_min_size(place.min + vec2(8.0 + i as f32 * (w + 6.0), 0.0), vec2(w, h));
                         let r = draw(ui, rect, card);
-                        if let Does::Decal(decal) = &card.does {
-                            let at = ui.input(|i| i.pointer.latest_pos());
-                            if r.dragged()
-                                && let (Some((id, uv)), Some(at)) = (card.picture, at)
-                            {
-                                let size = Vec2::splat(rect.width() * 0.8);
-                                let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("carried"));
-                                let tint = Color32::WHITE.gamma_multiply(0.8);
-                                ui.ctx().layer_painter(layer).image(id, Rect::from_center_size(at, size), uv, tint);
+                        let at = ui.input(|i| i.pointer.latest_pos()).filter(|at| !rest.contains(*at));
+                        if (r.dragged() || r.drag_stopped())
+                            && ui.input(|i| i.key_pressed(egui::Key::Escape) || i.pointer.secondary_pressed())
+                        {
+                            self.shelf.let_go = true;
+                        }
+                        let is_carried = !self.shelf.let_go;
+                        self.shelf.is_carrying |= r.dragged();
+                        if r.dragged()
+                            && is_carried
+                            && let Some(at) = at
+                        {
+                            if !matches!(card.does, Does::Decal(_)) {
+                                aim = self.aim_at(at, ui.input(|i| i.modifiers.shift));
                             }
-                            let is_over = |at: &egui::Pos2| {
-                                !rest.contains(*at) && self.space_eye.as_ref().is_some_and(|e| e.rect.contains(*at))
-                            };
-                            if r.drag_stopped()
-                                && let Some(at) = at.filter(is_over)
-                            {
+                            self.aim = aim;
+                            self.carry_card(ui, card.picture, at);
+                        }
+                        let dropped = at.filter(|_| r.drag_stopped() && is_carried);
+                        if let Does::Decal(decal) = &card.does {
+                            let is_over = |at: &egui::Pos2| self.space_eye.is_some_and(|e| e.rect.contains(*at));
+                            if let Some(at) = dropped.filter(is_over) {
                                 put = Some((card.name.clone(), decal.clone(), Some(at)));
                             } else if r.clicked() {
                                 put = Some((card.name.clone(), decal.clone(), None));
                             }
                             continue;
+                        }
+                        if let Some(at) = dropped
+                            && let Some(on) = self.aim_at(at, ui.input(|i| i.modifiers.shift))
+                        {
+                            laid = Some((card.name.clone(), card.does.clone(), on));
                         }
                         if let Does::Own(k) = card.does {
                             menu_on_right(&r, |ui| {
@@ -234,19 +260,20 @@ impl App {
                             self.name_card(ui, rect, k);
                         }
                         if r.clicked() {
-                            chosen = Some(match &card.does {
-                                Does::Own(k) => Does::Own(*k),
-                                Does::Keep => Does::Keep,
-                                Does::Decal(d) => Does::Decal(d.clone()),
-                                Does::Look(l) => Does::Look(l.clone()),
-                                Does::Layers(l) => Does::Layers(l.clone()),
-                                Does::Filters(f) => Does::Filters(f.clone()),
-                            });
+                            chosen = Some(card.does.clone());
                         }
                     }
                 }
             },
         );
+        self.aim = aim;
+        match laid {
+            // A whole look on the whole model takes the place of what was there, as when he presses it.
+            Some((_, look @ Does::Look(_), Aim::Whole)) => chosen = Some(look),
+            Some((name, Does::Look(layers) | Does::Layers(layers), on)) => self.put_layers(&name, layers, on),
+            Some((name, Does::Filters(filters), on)) => self.put_layers(&name, adjusting(filters), on),
+            _ => {}
+        }
         if let Some((name, decal, at)) = put {
             self.put_decal(&name, decal, at);
         }
@@ -263,9 +290,7 @@ impl App {
             Some(Does::Layers(layers)) => self.add_layers("done.preset", layers),
             Some(Does::Filters(filters)) => {
                 if !self.add_filters(filters.clone()) {
-                    let layers =
-                        filters.into_iter().map(|f| Layer { filters: vec![f.clone()], ..Layer::adjust(f.kind) });
-                    self.add_layers("done.filter", layers.collect());
+                    self.add_layers("done.filter", adjusting(filters));
                 }
             }
             Some(Does::Own(k)) => self.use_recipe(k),
@@ -442,7 +467,7 @@ impl App {
 }
 
 fn draw(ui: &Ui, rect: Rect, card: &Card) -> egui::Response {
-    let sense = if matches!(card.does, Does::Decal(_)) { Sense::click_and_drag() } else { Sense::click() };
+    let sense = if matches!(card.does, Does::Own(_) | Does::Keep) { Sense::click() } else { Sense::click_and_drag() };
     let r = ui.interact(rect, ui.scope_id().with((&card.name, rect.min.x as i32)), sense);
     let picture = Rect::from_min_size(rect.min, vec2(rect.width(), rect.width()));
     ui.painter().rect_filled(picture, tokens::RADIUS, tokens::SURFACE_SUNK);

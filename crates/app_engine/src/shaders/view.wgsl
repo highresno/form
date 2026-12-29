@@ -8,6 +8,8 @@ struct View {
     chosen: vec4f,
     // where a mask hides: a colour, and how much of it
     hidden: vec4f,
+    // where what he drags will lie: 1 everywhere, 2 on what is chosen, 3 on one part, and which
+    aim: vec4f,
 }
 struct Tri { a: vec3f, part: u32, b: vec3f, na: u32, c: vec3f, nb: u32, nc: u32, x: u32, y: u32, z: u32 }
 struct Line { a: vec3f, width: f32, b: vec3f, color: u32 }
@@ -118,6 +120,19 @@ fn red(c: vec3f, at: vec2i) -> vec3f {
     let hides = 1. - clamp(textureLoad(solo, at, 0).r, 0., 1.);
     return mix(c, u.hidden.rgb, hides * u.hidden.a);
 }
+/// Coloured where what he drags will lie.
+fn aimed(c: vec3f, part: f32, uv: vec2f) -> vec3f {
+    let picked_there = textureSampleLevel(picked, smooth_, uv, 0.).r;
+    var there = 0.;
+    switch (u32(u.aim.x)) {
+        case 1u: { there = 1.; }
+        case 2u: { there = picked_there; }
+        case 3u: { there = select(0., 1., part == u.aim.y); }
+        default: {}
+    }
+    let light = dot(c, vec3f(.3, .59, .11));
+    return mix(c, vec3f(.62, .45, 1.) * (.45 + .75 * light), there * .72);
+}
 @fragment fn shade(v: V, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     var N = normalize(v.N);
     N = select(-N, N, front);
@@ -145,7 +160,7 @@ fn red(c: vec3f, at: vec2i) -> vec3f {
     c = red(c, at);
     let is_chosen = part == u.chosen.x || (island == u.chosen.y && mode == 3u);
     c = mix(c, vec3f(.62, .45, 1.), select(0., .16, is_chosen));
-    return vec4f(c, 1.);
+    return vec4f(aimed(c, part, v.uv), 1.);
 }
 
 fn lifted(d: vec3f) -> vec3f { return d / max(length(d), 1e-6) * u.chosen.w; }
@@ -187,7 +202,7 @@ struct F { @builtin(position) at: vec4f, @location(0) uv: vec2f }
 @fragment fn paper(f: F) -> @location(0) vec4f {
     let size = vec2f(textureDimensions(bp));
     let at = vec2i(clamp(f.uv * size, vec2f(0.), size - 1.));
-    let c = red(channel(u32(u.show.y), f.uv, at), at);
+    let c = aimed(red(channel(u32(u.show.y), f.uv, at), at), textureLoad(bp, at, 0).w - 1., f.uv);
     let is_there = textureLoad(bp, at, 0).w > .5 && u.show.y >= 0. && u.show.x > .5;
     return vec4f(select(vec3f(.094, .094, .106), c, is_there), 1.);
 }

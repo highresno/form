@@ -77,6 +77,18 @@ pub struct Line {
     pub color: [u8; 4],
 }
 
+/// How many numbers `View` in view.wgsl takes. All passes in that file get as many.
+pub(crate) const VIEW: usize = 40;
+
+/// What something he drags will lie on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Aim {
+    Whole,
+    Part(u32),
+    /// What he has chosen.
+    Picked,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Look {
     pub mode: Mode,
@@ -95,6 +107,8 @@ pub struct Look {
     pub hidden: [f32; 4],
     /// The line around what he has chosen is drawn.
     pub picked: bool,
+    /// Shown in the colour of what is chosen.
+    pub aim: Option<Aim>,
     /// How far lines are brought towards the eye, as part of the size of the model.
     pub lift: f32,
 }
@@ -113,6 +127,7 @@ impl Default for Look {
             checker: 24.0,
             hidden: [0.0; 4],
             picked: false,
+            aim: None,
             lift: 0.002,
         }
     }
@@ -340,7 +355,7 @@ impl Engine {
             Mode::Parts => 4.0,
             _ => 0.0,
         };
-        let mut n = [0.0f32; 36];
+        let mut n = [0.0f32; VIEW];
         n[..16].copy_from_slice(&clip.to_cols_array());
         n[16..20].copy_from_slice(&[eye.x, eye.y, eye.z, f32::from(u8::from(!scene.ortho))]);
         n[20..24].copy_from_slice(&[mode, channel, look.exposure, look.turn]);
@@ -351,6 +366,13 @@ impl Engine {
         if self.stack.solo.is_some() {
             n[32..36].copy_from_slice(&look.hidden);
         }
+        n[36] = match look.aim {
+            None => 0.0,
+            Some(Aim::Whole) => 1.0,
+            Some(Aim::Picked) => 2.0,
+            Some(Aim::Part(_)) => 3.0,
+        };
+        n[37] = if let Some(Aim::Part(part)) = look.aim { part as f32 } else { -1.0 };
         let Some((_, still, still_count)) = &self.shown.lines else { return };
         let empty = gpu.list::<u32>(&[]);
         let triangles = self.ground.as_ref().map_or(&empty, |g| &g.triangles);

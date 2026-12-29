@@ -40,6 +40,7 @@ pub const LIST: &[(&str, &str)] = &[
     ("keys.pick_all", "Ctrl + A"),
     ("keys.pick_turn", "Ctrl + Shift + I"),
     ("keys.pick_mask", "Ctrl + click"),
+    ("keys.whole", "Shift + drag"),
     ("keys.fill", "Alt, Ctrl + Backspace"),
     ("keys.mask_copy", "Alt + drag"),
     ("keys.mask_link", "Ctrl + drag"),

@@ -23,3 +23,4 @@
 | Workspace | Retopo, UV, Bake or Paint | `app.rs` |
 | Layout | how the panels lie, with a name; each workspace has its own | `app_docking`, `layout.rs` |
 | Area | one place in a layout, with one panel or several behind tabs | `app_docking::Area` |
+| Aim | where what he drags from the asset browser will lie: one part, the selection or all of it | `aim.rs`, `app_engine::Aim` |

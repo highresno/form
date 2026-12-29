@@ -88,15 +88,18 @@ pub fn has_inside(layer: &Layer) -> bool {
     List::ALL.iter().any(|l| !l.ids(layer).is_empty())
 }
 
-fn name_of_item(layer: &Layer, id: u64) -> String {
-    match (layer.mask(id), layer.filter(id)) {
-        (Some(m), _) => of("mask", m.kind.code()),
-        (_, Some(f)) => of("filter", f.kind.code()),
-        _ => String::new(),
-    }
-}
-
 impl App {
+    fn name_of_item(&self, layer: &Layer, id: u64) -> String {
+        match (layer.mask(id), layer.filter(id)) {
+            (Some(m), _) if m.kind == MaskKind::Part => {
+                self.part_name(m.part).unwrap_or_else(|| of("mask", m.kind.code()))
+            }
+            (Some(m), _) => of("mask", m.kind.code()),
+            (_, Some(f)) => of("filter", f.kind.code()),
+            _ => String::new(),
+        }
+    }
+
     pub fn choose_layer(&mut self, layer: Option<u64>) {
         self.chosen.layer = layer;
         self.chosen.more.clear();
@@ -168,7 +171,7 @@ impl App {
     }
 
     fn inside_row(&mut self, ui: &mut Ui, layer: &Layer, list: List, id: u64, places: Option<&mut Vec<Place>>) {
-        let name = name_of_item(layer, id);
+        let name = self.name_of_item(layer, id);
         let is_mask = list == List::Masks;
         let spot = if is_mask { Spot::Mask(id) } else { Spot::Filter(id) };
         let is_on = if is_mask { layer.is_on(spot) } else { layer.filter(id).is_some_and(|f| f.on) };
@@ -308,7 +311,7 @@ impl App {
 
     /// The name of what he is in, with a way back to the layer.
     pub fn inside_head(&mut self, ui: &mut Ui, layer: &Layer, id: u64) {
-        let head = app_ui_kit::heading(ui, &name_of_item(layer, id));
+        let head = app_ui_kit::heading(ui, &self.name_of_item(layer, id));
         let [back, bin, shuffle] = ends(head);
         if icon_button_at(ui, back, "close", label("layer.back"), false, true).clicked() {
             self.choose_layer(Some(layer.id));
