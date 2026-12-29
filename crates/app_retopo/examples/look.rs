@@ -48,6 +48,12 @@ fn main() {
                 QuadMesh::corners(&m.faces[f]).iter().any(|&v| m.area_normal(f).dot(normals[v as usize]) < 0.0)
             })
             .count();
+        if std::env::var("RINGS").is_ok() {
+            let mut long: Vec<usize> =
+                (0..edges.ends.len() as u32).map(|e| app_retopo::steps::ring(&m, &edges, e).0.len()).collect();
+            long.sort_unstable();
+            println!("quads through an edge: middle {}, longest {}", long[long.len() / 2], long[long.len() - 1]);
+        }
         println!(
             "{:14} wanted {own:5} got {:5} quads {:3} triangles, rim {rim}, odd points {odd}, folds {folds}, {:?}",
             source.parts[i].name,

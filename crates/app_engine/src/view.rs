@@ -318,8 +318,6 @@ impl Engine {
         let chosen = |c: Option<u32>| c.map_or(-1.0, |c| c as f32);
         let lift = if flat { 0.0 } else { look.lift };
         n[28..32].copy_from_slice(&[chosen(look.part), chosen(look.island), look.checker, lift]);
-        let mut faint = n;
-        faint[24] = look.behind;
         let Some((_, still, still_count)) = &self.shown.lines else { return };
         let empty = gpu.list::<u32>(&[]);
         let triangles = self.ground.as_ref().map_or(&empty, |g| &g.triangles);
@@ -369,10 +367,17 @@ impl Engine {
                 p.set_vertex_buffer(0, skin.corners.slice(..));
                 p.draw(0..skin.count, 0..1);
             }
-            for (list, count) in [(still, *still_count), (&more_list, more.len() as u32)] {
+            for (list, count, is_more) in [(still, *still_count, false), (&more_list, more.len() as u32, true)] {
                 if count == 0 {
                     continue;
                 }
+                let mut n = n;
+                if is_more && !flat {
+                    // What he points at is to be seen whole, also where the quads stand out from the model.
+                    n[31] = n[31].max(0.025);
+                }
+                let mut faint = n;
+                faint[24] = look.behind;
                 if !flat && look.behind > 0.0 {
                     p.set_pipeline(&s.behind.pipeline);
                     p.set_bind_group(0, &give(&s.behind, &faint, list), &[]);

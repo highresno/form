@@ -1,6 +1,7 @@
 //! Lays the surface out flat so that the lines of a grid of whole numbers become the edges of the quads.
 
 use crate::field::{Field, edge_angle, nearest_turn};
+use crate::line_up::{self, Row, turned_rows};
 use crate::solve::Solver;
 use crate::surf::{Surf, next, prev};
 use app_mesh::NONE;
@@ -38,12 +39,15 @@ impl Step {
     }
 }
 
+#[derive(Clone)]
 pub struct Map {
     /// Coordinates of every corner of every triangle.
     pub at: Vec<DVec2>,
     /// Over every edge, to the triangle on the other side.
     pub step: Vec<Step>,
     pub odd: Vec<bool>,
+    /// Every unknown as it was found.
+    pub x: Vec<f64>,
 }
 
 struct Same(Vec<usize>);
@@ -137,14 +141,13 @@ fn comb(s: &Surf, field: &Field, cut: &[bool]) -> Vec<u8> {
     turn
 }
 
-/// Lines he drew that must become edges of quads: places in triangles that follow each other.
-pub type Track = Vec<(u32, [f64; 3])>;
-
 const SEAM: f64 = 2000.0;
 const FIXED: f64 = 20_000.0;
+const LINE: f64 = 500.0;
 
-struct Laying<'a> {
-    s: &'a Surf,
+pub struct Laying<'a> {
+    pub s: &'a Surf,
+    odd: Vec<bool>,
     field: &'a Field,
     turn: Vec<u8>,
     cut: Vec<bool>,
@@ -160,7 +163,8 @@ struct Laying<'a> {
 }
 
 impl<'a> Laying<'a> {
-    fn new(s: &'a Surf, field: &'a Field, odd: &[bool], tracks: &[Track]) -> Self {
+    pub fn new(s: &'a Surf, field: &'a Field) -> Self {
+        let odd = &field.odd_points(s)[..];
         let cut = cuts(s, odd);
         let turn = comb(s, field, &cut);
         let mut node = vec![usize::MAX; s.twin.len()];
@@ -222,10 +226,20 @@ impl<'a> Laying<'a> {
         let mut whole: Vec<usize> = whole.into_iter().map(|i| unknown[i]).collect();
         whole.sort_unstable();
         whole.dedup();
-        let mut all =
-            Self { s, field, turn, cut, node, unknown, moves: vec![None; s.twin.len()], count, whole, late: vec![] };
+        let mut all = Self {
+            s,
+            odd: odd.to_vec(),
+            field,
+            turn,
+            cut,
+            node,
+            unknown,
+            moves: vec![None; s.twin.len()],
+            count,
+            whole,
+            late: vec![],
+        };
         all.name_moves(odd);
-        let _ = tracks;
         all
     }
 
@@ -285,7 +299,24 @@ impl<'a> Laying<'a> {
         (self.field.turns(self.s, h) + self.turn[f] + 8 - self.turn[g]) % 4
     }
 
-    fn equations(&self, sizes: &[[f64; 2]]) -> (Solver, Vec<f64>) {
+    /// The two unknowns of a corner.
+    pub fn place(&self, h: u32) -> [usize; 2] {
+        let n = self.node[h as usize] * 2;
+        [self.unknown[n], self.unknown[n + 1]]
+    }
+
+    /// The turn and the move over an edge that is cut, in unknowns.
+    pub fn over(&self, h: u32) -> Option<(u8, [Row; 2])> {
+        if let Some(id) = self.moves[h as usize] {
+            return Some((self.turn_over(h), [vec![(id, 1.0)], vec![(id + 1, 1.0)]]));
+        }
+        let g = self.s.twin[h as usize];
+        let id = self.moves[g as usize]?;
+        let turn = (4 - self.turn_over(g)) % 4;
+        Some((turn, turned_rows([vec![(id, -1.0)], vec![(id + 1, -1.0)]], turn)))
+    }
+
+    fn equations(&self, sizes: &[[f64; 2]], rows: &[Row]) -> (Solver, Vec<f64>) {
         let s = self.s;
         let mut solver = Solver::new(self.count);
         let mut right = vec![0.0; self.count];
@@ -326,6 +357,9 @@ impl<'a> Laying<'a> {
                 solver.square(&mut right, &[y, (id + 1, 1.0), (self.unknown[b + 1], -1.0)], 0.0, SEAM);
             }
         }
+        for row in rows {
+            solver.square(&mut right, row, 0.0, LINE);
+        }
         for i in 0..self.count {
             solver.add(i, i, 1e-7);
         }
@@ -333,10 +367,10 @@ impl<'a> Laying<'a> {
     }
 
     /// Solves, takes those that are nearest to a whole number and holds them there, and solves again.
-    fn solve(&self, sizes: &[[f64; 2]]) -> Option<Vec<f64>> {
+    fn solve(&self, sizes: &[[f64; 2]], rows: &[Row]) -> Option<Vec<f64>> {
         let clock = std::time::Instant::now();
         let mut rounds = 0;
-        let (mut solver, mut right) = self.equations(sizes);
+        let (mut solver, mut right) = self.equations(sizes, rows);
         if !solver.prepare() {
             return None;
         }
@@ -367,15 +401,50 @@ impl<'a> Laying<'a> {
                 rounds += 1;
             }
         }
+        if !rows.is_empty() {
+            // The whole numbers are found. Rows that could not be kept are not to bend anything.
+            (solver, right) = self.equations(sizes, &[]);
+            if !solver.prepare() {
+                return None;
+            }
+            for &i in self.whole.iter().chain(&self.late) {
+                solver.hold(i, FIXED);
+                right[i] += FIXED * x[i].round();
+            }
+            if !solver.prepare() {
+                return None;
+            }
+            x = solver.solve(&right);
+        }
         log::debug!("{} unknown, solved {rounds} times in {:?}", self.count, clock.elapsed());
         Some(x)
     }
 }
 
-pub fn lay(s: &Surf, field: &Field, sizes: &[[f64; 2]], tracks: &[Track]) -> Option<Map> {
-    let odd = field.odd_points(s);
-    let laying = Laying::new(s, field, &odd, tracks);
-    let x = laying.solve(sizes)?;
+/// The map as it comes.
+pub fn lay(laying: &Laying, sizes: &[[f64; 2]]) -> Option<Map> {
+    Some(finish(laying, laying.solve(sizes, &[])?))
+}
+
+/// The map with odd points that nearly share a line put on it. `wide`: how many quads beside a line they may be.
+pub fn line_up(laying: &Laying, sizes: &[[f64; 2]], first: &Map, wide: f64) -> Option<Map> {
+    let mut best = None;
+    let mut last = usize::MAX;
+    for _ in 0..3 {
+        let (rows, off) = line_up::rows(laying, best.as_ref().unwrap_or(first), wide);
+        log::debug!("{} odd points share a line, {off} not yet", rows.len());
+        if off == 0 || off >= last {
+            break;
+        }
+        last = off;
+        let Some(x) = laying.solve(sizes, &rows) else { break };
+        best = Some(finish(laying, x));
+    }
+    best
+}
+
+fn finish(laying: &Laying, x: Vec<f64>) -> Map {
+    let s = laying.s;
     let mut at: Vec<DVec2> =
         laying.node.iter().map(|&n| DVec2::new(x[laying.unknown[n * 2]], x[laying.unknown[n * 2 + 1]])).collect();
     let mut step = vec![Step::default(); s.twin.len()];
@@ -415,5 +484,5 @@ pub fn lay(s: &Surf, field: &Field, sizes: &[[f64; 2]], tracks: &[Track]) -> Opt
             at[pair[1] as usize] = now;
         }
     }
-    Some(Map { at, step, odd })
+    Map { at, step, odd: laying.odd.clone(), x }
 }

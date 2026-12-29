@@ -127,7 +127,8 @@ impl App {
                 _ => {}
             }
         }
-        let is_mine = r.is_pointer_button_down_on();
+        // A quick click can come and go within one picture.
+        let is_mine = r.is_pointer_button_down_on() || r.clicked();
         let pressed = |b| ui.input(|i| i.pointer.button_pressed(b));
         if self.hold.is_none() && is_mine {
             let camera = if pressed(PointerButton::Middle) {
@@ -419,7 +420,9 @@ impl App {
         if !is_over {
             return;
         }
-        if let (true, Some((at, normal))) = (self.now_tool().has_area(), self.hover.at.or(self.last_at(ui, eye))) {
+        if let (true, Some((at, normal))) =
+            (self.now_tool().has_area(), if self.hold.is_none() { self.hover.at } else { self.last_at(ui, eye) })
+        {
             let color = if self.now_tool() == Tool::Eraser { tokens::DANGER } else { tokens::TEXT };
             ring(at, normal, self.reach(), color);
         }

@@ -193,7 +193,7 @@ pub fn relax(mesh: &mut QuadMesh, ground: &Bvh, part: &[f32], rounds: usize) {
 pub fn ring(mesh: &QuadMesh, edges: &Edges, start: u32) -> (Vec<(u32, u32)>, bool) {
     let walk = |mut face: u32, mut edge: u32| {
         let mut out = Vec::new();
-        while face != NONE && out.len() <= mesh.faces.len() {
+        while face != NONE && out.len() <= mesh.faces.len() * 2 {
             out.push((face, edge));
             if mesh.faces[face as usize][3] == NONE {
                 break;
@@ -223,10 +223,12 @@ pub fn ring(mesh: &QuadMesh, edges: &Edges, start: u32) -> (Vec<(u32, u32)>, boo
 /// A new line of edges through all quads beside each other. `place` is how far along the edge, from its first end.
 pub fn add_loop(mesh: &mut QuadMesh, edges: &Edges, start: u32, place: f32, ground: Option<&Bvh>) -> bool {
     let (faces, _) = ring(mesh, edges, start);
-    let mut seen = std::collections::HashSet::new();
-    if faces.is_empty() || !faces.iter().all(|(f, _)| seen.insert(*f)) {
+    if faces.is_empty() {
         return false;
     }
+    // A line that goes around and crosses itself comes through some quads twice.
+    let mut visits: std::collections::BTreeMap<u32, Vec<u32>> = std::collections::BTreeMap::new();
+    faces.iter().for_each(|&(f, e)| visits.entry(f).or_default().push(e));
     let mut made: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
     // Which end of each edge is on the side of the first end of the first edge.
     let mut from: std::collections::HashMap<u32, u32> =
@@ -256,9 +258,21 @@ pub fn add_loop(mesh: &mut QuadMesh, edges: &Edges, start: u32, place: f32, grou
         made.insert(e, mesh.points.len() as u32);
         mesh.points.push(ground.map_or(p, |g| land(g, p)));
     }
-    for &(f, e) in &faces {
+    for (&f, through) in &visits {
         let face = mesh.faces[f as usize];
         let part = mesh.part[f as usize];
+        let e = through[0];
+        let mids = edges.of_face[f as usize].map(|e| made.get(&e).copied());
+        if let (true, [Some(k), Some(l), Some(m), Some(n)]) = (through.len() > 1, mids) {
+            let [a, b, c, d] = face;
+            let x = mesh.points.len() as u32;
+            let middle = [k, l, m, n].map(|i| mesh.points[i as usize]).iter().sum::<Vec3>() / 4.0;
+            mesh.points.push(ground.map_or(middle, |g| land(g, middle)));
+            mesh.faces[f as usize] = [a, k, x, n];
+            mesh.faces.extend([[k, b, l, x], [x, l, c, m], [n, x, m, d]]);
+            mesh.part.extend([part; 3]);
+            continue;
+        }
         let i = edges.of_face[f as usize].iter().position(|&x| x == e).unwrap_or(0);
         if face[3] == NONE {
             let [a, b, c] = [0, 1, 2].map(|k| face[(i + k) % 3]);

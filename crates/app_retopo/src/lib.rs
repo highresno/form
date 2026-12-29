@@ -4,6 +4,7 @@
 mod even;
 mod field;
 mod guide;
+mod line_up;
 mod map;
 mod mirror;
 mod pull;
@@ -194,6 +195,7 @@ pub fn remesh(
         let settings = Settings { quads: (f64::from(wanted.quads) * finer) as u32, ..wanted.clone() };
         let Some(mesh) = lay(piece, part, &settings, &steps, relief) else { continue };
         let faults = faults(&mesh, piece);
+        log::debug!("faults {faults}, {} quads, finer {finer}", mesh.faces.len());
         // More quads than he asked for must be worth it.
         if best.as_ref().is_none_or(|b| faults * 2 < b.0) {
             best = Some((faults, mesh));
@@ -218,6 +220,23 @@ fn wide_rounds(s: &surf::Surf, quad: f64) -> usize {
     let edge = (area / count as f64 * 2.3).sqrt();
     // Evening out spreads as the root of the number of times.
     ((quad * 1.5 / edge).powi(2) as usize).clamp(6, 150)
+}
+
+/// How far the quads are from the model, and how uneven their edges are: a part of a quad, in the middle.
+fn rough(mesh: &QuadMesh, piece: &Piece, quad: f64) -> f64 {
+    let quad = quad as f32;
+    let one = |f: &[u32; 4]| {
+        let c = QuadMesh::corners(f);
+        let at = |i: usize| mesh.points[c[i % c.len()] as usize];
+        let off = |p: Vec3| piece.tree.nearest(p).map_or(quad, |n| n.distance) / quad;
+        let middle = (0..c.len()).map(at).sum::<Vec3>() / c.len() as f32;
+        let sides = (0..c.len()).map(|i| {
+            let long = at(i).distance(at(i + 1)) / quad;
+            off((at(i) + at(i + 1)) / 2.0) + (long - 2.0).max(0.0) * 0.25
+        });
+        off(middle) + sides.sum::<f32>() / c.len() as f32
+    };
+    mesh.faces.iter().map(|f| f64::from(one(f))).sum::<f64>() / mesh.faces.len().max(1) as f64
 }
 
 /// Quads that lie on their back, triangles, and holes that the model does not have.
@@ -268,6 +287,7 @@ fn lay(piece: &Piece, part: u32, settings: &Settings, steps: &[Step], relief: bo
     // Everything is measured in quads from here on.
     let light = (piece.triangles.len() > 90_000 && settings.quads <= LIGHT_QUADS).then(|| piece.light(settings.sharp));
     let mut s = light.as_ref().map_or_else(|| piece.surf(settings.sharp), |l| l.surf.clone());
+    s.join_close_sharp(quad * 0.3);
     s.drop_small_sharp(quad * 1.5);
     s.find_corners(quad * 0.3);
     let detail = f64::from(settings.detail.clamp(0.0, 1.0));
@@ -326,12 +346,30 @@ fn lay(piece: &Piece, part: u32, settings: &Settings, steps: &[Step], relief: bo
     let wishes = reach::Wishes { count: f64::from(settings.quads), around: f64::from(settings.around), finer };
     let sizes = reach::reach(&s, &field, &bend, &wishes);
     log::debug!("{:?} sizes", clock.elapsed());
-    let map = map::lay(&s, &field, &sizes, &[])?;
+    let laying = map::Laying::new(&s, &field);
+    let first = map::lay(&laying, &sizes)?;
     log::debug!("{:?} map", clock.elapsed());
-    let mut out = pull::pull(s, map);
-    tidy::join_up(&mut out);
-    tidy::pair_triangles(&mut out);
-    tidy::relax(&mut out, &piece.tree, 6);
+    let take = |map: &map::Map| {
+        let mut out = pull::pull(s.clone(), map.clone());
+        tidy::join_up(&mut out);
+        tidy::pair_triangles(&mut out);
+        tidy::relax(&mut out, &piece.tree, 6);
+        tidy::finish(out, part)
+    };
+    // Lines that meet are not worth a fold, nor a shape that is less like the model.
+    let plain = take(&first);
+    let (most, rough) = (faults(&plain, piece), rough(&plain, piece, quad));
+    let is_good = |m: &QuadMesh| {
+        let own = self::rough(m, piece, quad);
+        log::debug!("{} faces, {} faults, rough {own:.3}, was {rough:.3}", m.faces.len(), faults(m, piece));
+        m.faces.len() * 100 > plain.faces.len() * 85 && own <= rough * 1.1 + 0.01 && faults(m, piece) <= most
+    };
+    let lined = [3.0, 2.0, 1.2]
+        .iter()
+        .filter_map(|wide| map::line_up(&laying, &sizes, &first, *wide))
+        .map(|m| take(&m))
+        .find(is_good);
+    let out = lined.unwrap_or(plain);
     log::debug!("{:?} done: {} faces", clock.elapsed(), out.faces.len());
-    Some(tidy::finish(out, part))
+    Some(out)
 }

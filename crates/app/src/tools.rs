@@ -313,7 +313,8 @@ impl App {
                 let (lines, works) = match tool {
                     Tool::AddLoop => {
                         let lines = shaped.loop_there(edge, along);
-                        (lines.clone().unwrap_or_default(), lines.is_some())
+                        let works = lines.is_some();
+                        (lines.unwrap_or_else(|| vec![shaped.edge_line(edge, 3.0, tokens::EDGE)]), works)
                     }
                     Tool::RemoveLoop => match steps::line(&shaped.surface.mesh, &shaped.edges, edge) {
                         Some(all) => (all.iter().map(|e| shaped.edge_line(*e, 3.0, tokens::DANGER)).collect(), true),

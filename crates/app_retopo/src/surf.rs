@@ -271,6 +271,128 @@ impl Surf {
         }
     }
 
+    fn unmark(&mut self, h: u32) {
+        self.sharp[h as usize] = false;
+        let g = self.twin[h as usize];
+        if g != NONE {
+            self.sharp[g as usize] = false;
+        }
+    }
+
+    /// Sharp edges from fork to fork, or all the way around.
+    fn sharp_lines(&self) -> Vec<Vec<u32>> {
+        let mut around: Vec<Vec<u32>> = vec![Vec::new(); self.p.len()];
+        for h in 0..self.twin.len() as u32 {
+            let g = self.twin[h as usize];
+            if self.sharp[h as usize] && !self.is_dead(h as usize / 3) && (g == NONE || h < g) {
+                around[self.from(h) as usize].push(h);
+                around[self.to(h) as usize].push(h);
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        let forks = (0..self.p.len()).filter(|&v| around[v].len() != 2);
+        let rest = (0..self.p.len()).filter(|&v| around[v].len() == 2);
+        for v in forks.chain(rest) {
+            for &first in &around[v] {
+                if !seen.insert(first) {
+                    continue;
+                }
+                let (mut line, mut at) = (vec![first], v);
+                loop {
+                    let e = line[line.len() - 1];
+                    at = if self.from(e) as usize == at { self.to(e) as usize } else { self.from(e) as usize };
+                    if around[at].len() != 2 {
+                        break;
+                    }
+                    let Some(&on) = around[at].iter().find(|&&o| o != e) else { break };
+                    if !seen.insert(on) {
+                        break;
+                    }
+                    line.push(on);
+                }
+                out.push(line);
+            }
+        }
+        out
+    }
+
+    /// Both sides of a bevel much thinner than a quad cannot have a line each: the weaker one goes, and the short
+    /// edges across.
+    pub fn join_close_sharp(&mut self, close: f64) {
+        let turn = |s: &Self, h: u32| {
+            let g = s.twin[h as usize];
+            if g == NONE { 9.0 } else { s.normal(h as usize / 3).angle_between(s.normal(g as usize / 3)) }
+        };
+        let along = |s: &Self, h: u32| (s.at(s.to(h)) - s.at(s.from(h))).normalize_or_zero();
+        // Across: at both ends another line goes straight on past it.
+        for line in self.sharp_lines() {
+            if line.iter().map(|&h| self.length(h)).sum::<f64>() > close || turn(self, line[0]) > 4.0 {
+                continue;
+            }
+            let ends: Vec<u32> = line.iter().flat_map(|&h| [self.from(h), self.to(h)]).collect();
+            let forks: Vec<u32> =
+                ends.iter().copied().filter(|v| ends.iter().filter(|o| *o == v).count() == 1).collect();
+            let passed = |v: u32| {
+                let ways: Vec<DVec3> = self
+                    .sharp_ends(v)
+                    .into_iter()
+                    .filter(|o| !ends.contains(o))
+                    .map(|o| (self.at(o) - self.at(v)).normalize_or_zero())
+                    .collect();
+                ways.iter().enumerate().any(|(i, a)| ways[..i].iter().any(|b| a.dot(*b) < -0.7))
+            };
+            if forks.len() == 2 && forks.iter().all(|&v| passed(v)) {
+                line.iter().for_each(|&h| self.unmark(h));
+            }
+        }
+        let lines = self.sharp_lines();
+        let about: Vec<(f64, f64)> = lines
+            .iter()
+            .map(|l| {
+                let long: f64 = l.iter().map(|&h| self.length(h)).sum();
+                (long, l.iter().map(|&h| turn(self, h) * self.length(h)).sum::<f64>() / long.max(1e-30))
+            })
+            .collect();
+        let parts: Vec<(usize, DVec3, DVec3, f64)> = lines
+            .iter()
+            .enumerate()
+            .flat_map(|(i, l)| l.iter().map(move |&h| (i, h)))
+            .map(|(i, h)| (i, (self.at(self.from(h)) + self.at(self.to(h))) / 2.0, along(self, h), self.length(h)))
+            .collect();
+        let mut gone = vec![false; lines.len()];
+        for i in 0..lines.len() {
+            if about[i].0 < close {
+                continue;
+            }
+            let mut beside = std::collections::BTreeMap::new();
+            for (_, m, d, long) in parts.iter().filter(|p| p.0 == i) {
+                let mut near: Vec<usize> = parts
+                    .iter()
+                    .filter(|(j, n, e, other)| {
+                        let r = *n - *m;
+                        *j != i
+                            && r.length_squared() < (close + (long + other) / 2.0).powi(2)
+                            && r.reject_from_normalized(*e).length() < close
+                            && d.dot(*e).abs() > 0.8
+                    })
+                    .map(|p| p.0)
+                    .collect();
+                near.sort_unstable();
+                near.dedup();
+                near.into_iter().for_each(|j| *beside.entry(j).or_insert(0.0) += long);
+            }
+            let weaker = |j: usize| (about[i].1, j) < (about[j].1 + 1e-3, i);
+            // Two edges that together turn no more than a corner: a bevel, and not a thin sheet.
+            gone[i] = beside
+                .iter()
+                .any(|(&j, long)| *long > about[i].0 * 0.7 && !gone[j] && about[i].1 + about[j].1 < 1.9 && weaker(j));
+        }
+        for (line, _) in lines.iter().zip(&gone).filter(|l| *l.1) {
+            line.iter().for_each(|&h| self.unmark(h));
+        }
+    }
+
     fn pair(&mut self, a: u32, b: u32) {
         if a != NONE {
             self.twin[a as usize] = b;
