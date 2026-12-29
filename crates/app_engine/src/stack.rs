@@ -1,0 +1,413 @@
+//! The layers. Each is made alone: what it is made of, its mask, its filters. Then it is laid on what is below.
+
+use crate::gpu::Give;
+use crate::{CONTENT, Engine, FINISHED, MASK, Pictures, Tex};
+use app_project::{Filter, FilterKind, Layer, LayerKind, MaskKind, MaskMode, PatternKind, StrokeTo};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+type Three = [Tex; 3];
+
+#[derive(Default)]
+pub struct Stack {
+    pub out: Option<Three>,
+    /// The mask of one layer alone.
+    pub solo: Option<Tex>,
+    /// What was last laid together, with how far the strokes had come.
+    last: Vec<(Layer, u64)>,
+    last_solo: Option<u64>,
+    is_made: bool,
+    /// Everything below the layer he works on, so that a drag only does what is above.
+    below: Option<(usize, Three)>,
+    pub thumbs: HashMap<u64, Tex>,
+    /// Counts every change of the strokes.
+    pub version: u64,
+    /// Counts every time the maps were made.
+    pub made: u64,
+    spare: Vec<Tex>,
+}
+
+impl Stack {
+    pub fn forget(&mut self) {
+        let (version, made) = (self.version + 1, self.made + 1);
+        *self = Self { version, made, thumbs: std::mem::take(&mut self.thumbs), ..Self::default() };
+    }
+}
+
+fn yes(b: bool) -> f32 {
+    f32::from(u8::from(b))
+}
+
+/// Everything a pass over one layer is given.
+struct Work<'a> {
+    numbers: [f32; 52],
+    under: &'a Three,
+    pictures: Option<Arc<Pictures>>,
+}
+
+impl Engine {
+    fn spare(&mut self, n: u32, format: wgpu::TextureFormat) -> Tex {
+        let found = self.stack.spare.iter().position(|t| t.texture.format() == format && t.texture.width() == n);
+        match found {
+            Some(i) => self.stack.spare.swap_remove(i),
+            None => self.gpu.square(n, format),
+        }
+    }
+
+    fn three(&mut self, n: u32) -> Three {
+        CONTENT.map(|f| self.spare(n, f))
+    }
+
+    fn layer_pass(
+        &self,
+        e: &mut wgpu::CommandEncoder,
+        pass: &crate::Pass,
+        to: &[&wgpu::TextureView],
+        work: &Work,
+        own: [&Tex; 3],
+        mask: &Tex,
+        one: &[f32],
+    ) {
+        let Some(maps) = &self.maps else { return };
+        let none = [&self.white, &self.grey, &self.white];
+        let p = work.pictures.as_ref().map_or(none, |p| [&p.color, &p.normal, &p.matter]);
+        self.gpu.run(
+            e,
+            pass,
+            to,
+            &[
+                Give::Numbers(&work.numbers),
+                Give::Picture(&maps.normal.view),
+                Give::Picture(&maps.light.view),
+                Give::Picture(&maps.place.view),
+                Give::Picture(&work.under[0].view),
+                Give::Picture(&work.under[1].view),
+                Give::Picture(&work.under[2].view),
+                Give::Picture(&own[0].view),
+                Give::Picture(&own[1].view),
+                Give::Picture(&own[2].view),
+                Give::Picture(&mask.view),
+                Give::Picture(&p[0].view),
+                Give::Picture(&p[1].view),
+                Give::Picture(&p[2].view),
+                Give::Sampler(&self.tiled),
+                Give::Numbers(one),
+            ],
+        );
+    }
+
+    /// The finest level of a tiled picture that the map can show.
+    fn level(&self, picture: &Tex, tiles: f32) -> f32 {
+        let pixel = self.maps.as_ref().map_or(1.0, |m| m.pixel);
+        (picture.size()[0] as f32 * tiles * 0.5 * pixel).max(1.0).log2()
+    }
+
+    fn numbers(&self, l: &Layer, pictures: Option<&Pictures>, first: bool) -> [f32; 52] {
+        let maps_pixel = self.maps.as_ref().map_or(1.0, |m| m.pixel);
+        let z = self.ground.as_ref().map_or([-1.0, 1.0], |g| g.z);
+        let p = &l.pattern;
+        let tiles = l.picture_scale.max(0.01) * 2.0;
+        let level = pictures.map_or(0.0, |p| self.level(&p.color, tiles));
+        let mut n = [0.0; 52];
+        n[..3].copy_from_slice(&l.color);
+        n[3] = l.kind.number() as f32;
+        n[4..8].copy_from_slice(&[l.roughness, l.metallic, l.height, l.opacity]);
+        n[8..12].copy_from_slice(&[l.vary, l.grain, l.rim, l.seed as f32]);
+        n[12..16].copy_from_slice(&l.channels.map(yes));
+        n[16..20].copy_from_slice(&[p.kind.number() as f32, p.scale * p.kind.tiles(), p.amount, p.relief]);
+        n[20..23].copy_from_slice(&p.color);
+        n[23] = p.seed as f32;
+        for more in &l.more_patterns {
+            if (1..=3).contains(&more.channel) && more.kind != PatternKind::None {
+                let at = 24 + (more.channel as usize - 1) * 4;
+                let kind = (more.kind.number() + (more.seed % 64) * 32) as f32;
+                n[at..at + 4].copy_from_slice(&[kind, more.scale * more.kind.tiles(), more.range[0], more.range[1]]);
+            }
+        }
+        n[36..40].copy_from_slice(&[tiles, level, yes(pictures.is_some()), yes(l.channels[3])]);
+        n[40..44].copy_from_slice(&[l.blend.number() as f32, yes(first), z[0], z[1]]);
+        n[44..46].copy_from_slice(&[yes(l.mask_invert), maps_pixel]);
+        n
+    }
+
+    fn filter(&mut self, e: &mut wgpu::CommandEncoder, f: &Filter, own: &mut [Tex; 2], is_mask: bool, n: u32) {
+        if !f.on || f.opacity <= 0.0 {
+            return;
+        }
+        let pixel = self.maps.as_ref().map_or(1.0, |m| m.pixel);
+        let before = [own[0].clone(), own[1].clone()];
+        let passes = if f.kind == FilterKind::Blur { 2 } else { 1 };
+        for pass in 0..passes {
+            let mut numbers = [0.0; 24];
+            numbers[..4].copy_from_slice(&f.values);
+            // Two halves of a blur are mixed in as one.
+            numbers[4..8].copy_from_slice(&[f.kind.number() as f32, f.opacity, f.seed as f32, pass as f32]);
+            f.colors.iter().enumerate().for_each(|(i, c)| numbers[8 + i * 4..11 + i * 4].copy_from_slice(c));
+            numbers[20..22].copy_from_slice(&[pixel, yes(is_mask)]);
+            let to = if is_mask {
+                [self.spare(n, MASK), self.black.clone()]
+            } else {
+                [self.spare(n, CONTENT[0]), self.spare(n, CONTENT[1])]
+            };
+            let Some(maps) = &self.maps else { return };
+            let views: Vec<&wgpu::TextureView> = to.iter().take(if is_mask { 1 } else { 2 }).map(|t| &t.view).collect();
+            let shader = if is_mask { &self.p.on_mask } else { &self.p.on_content };
+            self.gpu.run(
+                e,
+                shader,
+                &views,
+                &[
+                    Give::Numbers(&numbers),
+                    Give::Picture(&own[0].view),
+                    Give::Picture(&own[1].view),
+                    Give::Picture(&maps.normal.view),
+                    Give::Picture(&maps.place.view),
+                ],
+            );
+            let old = std::mem::replace(own, to);
+            if pass > 0 {
+                self.give_back(old);
+            }
+        }
+        self.give_back(before);
+    }
+
+    fn give_back(&mut self, all: impl IntoIterator<Item = Tex>) {
+        for t in all {
+            if t.texture.width() > 1 && self.stack.spare.len() < 16 {
+                self.stack.spare.push(t);
+            }
+        }
+    }
+
+    /// The mask of a layer: all that makes it, what he has painted, and its filters.
+    fn mask(&mut self, e: &mut wgpu::CommandEncoder, l: &Layer, work: &Work, n: u32) -> Tex {
+        let z = self.ground.as_ref().map_or([-1.0, 1.0], |g| g.z);
+        let mut now = self.white.clone();
+        let mut is_first = true;
+        for m in l.masks.iter().filter(|m| m.on) {
+            let picture = m
+                .picture
+                .as_deref()
+                .filter(|_| m.kind == MaskKind::Library)
+                .and_then(|p| self.library.pictures(&self.gpu, &self.p.smaller, &self.smooth, p));
+            if m.kind == MaskKind::Library && picture.is_none() {
+                continue;
+            }
+            if is_first && matches!(m.mode, MaskMode::Add | MaskMode::Max) {
+                now = self.black.clone();
+            }
+            is_first = false;
+            let tiles = if m.kind == MaskKind::Library { m.scale * 2.0 } else { m.scale * m.pattern.tiles() };
+            let level = picture.as_ref().map_or(0.0, |p| self.level(&p.color, tiles));
+            let one = [
+                m.amount,
+                m.contrast,
+                m.scale,
+                m.breakup,
+                m.kind.number() as f32,
+                m.seed as f32,
+                m.mode.number() as f32,
+                yes(m.invert),
+                m.part as f32,
+                m.pattern.number() as f32,
+                level,
+                tiles,
+                z[0],
+                z[1],
+                0.0,
+                0.0,
+            ];
+            let work = Work { numbers: work.numbers, under: work.under, pictures: picture };
+            let to = self.spare(n, MASK);
+            // A picture one pixel large reads as zero outside; so it is spread first.
+            let from = self.wide(e, &now, n);
+            let own = [&self.black, &self.black, &self.black];
+            self.layer_pass(e, &self.p.mask_one, &[&to.view], &work, own, &from, &one);
+            self.give_back([from]);
+            now = to;
+        }
+        let painted = self.painted_on(l.id, StrokeTo::Mask).cloned();
+        if painted.is_some() || l.mask_invert || now.texture.width() == 1 {
+            let to = self.spare(n, MASK);
+            let from = self.wide(e, &now, n);
+            let painted = painted.unwrap_or_else(|| self.wide(e, &self.white.clone(), n));
+            let own = [&painted, &self.black, &self.black];
+            self.layer_pass(e, &self.p.mask_paint, &[&to.view], work, own, &from, &[0.0; 16]);
+            self.give_back([from]);
+            now = to;
+        }
+        for f in &l.mask_filters {
+            let mut own = [now, self.black.clone()];
+            self.filter(e, f, &mut own, true, n);
+            let [next, _] = own;
+            now = next;
+        }
+        now
+    }
+
+    /// One value over a whole picture.
+    fn wide(&mut self, e: &mut wgpu::CommandEncoder, t: &Tex, n: u32) -> Tex {
+        if t.texture.width() > 1 {
+            return t.clone();
+        }
+        let value = f64::from(yes(t.texture == self.white.texture));
+        let to = self.spare(n, MASK);
+        drop(crate::gpu::target(e, &[&to.view], Some(wgpu::Color { r: value, g: value, b: value, a: value }), None));
+        to
+    }
+
+    pub(crate) fn compose(&mut self, layers: &[Layer], solo: Option<u64>) {
+        let Some(n) = self.maps.as_ref().map(|m| m.size) else { return };
+        let now: Vec<(Layer, u64)> = layers.iter().map(|l| (l.clone(), self.painted_version(l.id))).collect();
+        let first = now.iter().zip(&self.stack.last).position(|(a, b)| a != b);
+        let first = first.unwrap_or(now.len().min(self.stack.last.len()));
+        let is_same = first == now.len() && now.len() == self.stack.last.len();
+        if is_same && self.stack.is_made && solo == self.stack.last_solo {
+            return;
+        }
+        // The picture of one mask needs its layer made again.
+        let first = match solo.and_then(|id| layers.iter().position(|l| l.id == id)) {
+            Some(i) if solo != self.stack.last_solo => first.min(i),
+            _ => first,
+        };
+        let mut e = self.gpu.begin();
+        let mut from = 0;
+        let mut now_three = match &self.stack.below {
+            Some((count, three)) if *count <= first && self.stack.is_made => {
+                from = *count;
+                three.clone()
+            }
+            _ => {
+                let three = self.three(n);
+                let numbers = self.numbers(&Layer::default(), None, true);
+                let blank = [self.black.clone(), self.black.clone(), self.black.clone()];
+                let work = Work { numbers, under: &blank, pictures: None };
+                let own = [&self.black, &self.black, &self.black];
+                self.layer_pass(
+                    &mut e,
+                    &self.p.put,
+                    &three.each_ref().map(|t| &t.view),
+                    &work,
+                    own,
+                    &self.black,
+                    &[0.0; 16],
+                );
+                three
+            }
+        };
+        let mut new_below = (first > from && self.stack.is_made).then_some(first);
+        if self.stack.below.is_some() && new_below.is_none() && from == 0 && first == 0 {
+            self.stack.below = None;
+        }
+        for (i, l) in layers.iter().enumerate().skip(from) {
+            if new_below == Some(i) {
+                self.stack.below = Some((i, now_three.clone()));
+                new_below = None;
+            }
+            let is_solo = solo == Some(l.id);
+            if !l.on && !is_solo {
+                continue;
+            }
+            let pictures =
+                l.picture.as_deref().and_then(|p| self.library.pictures(&self.gpu, &self.p.smaller, &self.smooth, p));
+            let numbers = self.numbers(l, pictures.as_deref(), false);
+            let under = now_three.clone();
+            let work = Work { numbers, under: &under, pictures };
+            let mask = self.mask(&mut e, l, &work, n);
+            if is_solo {
+                let to = self.gpu.square(n, MASK);
+                self.gpu.copy(&mut e, &mask, &to);
+                self.stack.solo = Some(to);
+            }
+            let thumb = self.gpu.square(48, wgpu::TextureFormat::Rgba8Unorm);
+            if !self.stack.thumbs.contains_key(&l.id) {
+                self.stack.thumbs.insert(l.id, thumb);
+            }
+            if let Some(t) = self.stack.thumbs.get(&l.id) {
+                self.small(&mut e, &mask, t);
+            }
+            if !l.on {
+                self.give_back([mask]);
+                continue;
+            }
+            let [a, b, d] = self.three(n);
+            {
+                let painted = self.painted_on(l.id, StrokeTo::Content).unwrap_or(&self.black);
+                let own = [painted, &self.black, &self.black];
+                let to = [&a.view, &b.view, &d.view];
+                self.layer_pass(&mut e, &self.p.content, &to, &work, own, &mask, &[0.0; 16]);
+            }
+            let mut own = [a, b];
+            for f in &l.filters {
+                self.filter(&mut e, f, &mut own, false, n);
+            }
+            let [a, b] = own;
+            let next = self.three(n);
+            self.layer_pass(
+                &mut e,
+                &self.p.put,
+                &next.each_ref().map(|t| &t.view),
+                &work,
+                [&a, &b, &d],
+                &mask,
+                &[0.0; 16],
+            );
+            // What is kept below must not be written over.
+            let is_kept = self.stack.below.as_ref().is_some_and(|(_, t)| t[0].texture == now_three[0].texture);
+            let old = std::mem::replace(&mut now_three, next);
+            if !is_kept {
+                self.give_back(old);
+            }
+            self.give_back([a, b, d, mask]);
+        }
+        if new_below == Some(layers.len()) {
+            self.stack.below = Some((layers.len(), now_three.clone()));
+        }
+        let levels = n.ilog2() + 1;
+        let out = match self.stack.out.take() {
+            Some(o) if o[0].texture.width() == n => o,
+            _ => FINISHED.map(|f| self.gpu.tex(n, n, f, levels, 1)),
+        };
+        let numbers = self.numbers(&Layer::default(), None, false);
+        let work = Work { numbers, under: &now_three, pictures: None };
+        let own = [&self.black, &self.black, &self.black];
+        let tops = out.each_ref().map(|t| t.level(0));
+        self.layer_pass(&mut e, &self.p.finish, &tops.each_ref(), &work, own, &self.black, &[0.0; 16]);
+        for t in &out {
+            crate::library::levels(&self.gpu, &mut e, &self.p.smaller, &self.smooth, t);
+        }
+        self.gpu.end(e);
+        let is_kept = self.stack.below.as_ref().is_some_and(|(_, t)| t[0].texture == now_three[0].texture);
+        if !is_kept {
+            self.give_back(now_three);
+        }
+        self.stack.out = Some(out);
+        self.stack.last = now;
+        self.stack.last_solo = solo;
+        self.stack.is_made = true;
+        self.stack.made += 1;
+        let ids: Vec<u64> = layers.iter().map(|l| l.id).collect();
+        self.stack.thumbs.retain(|id, _| ids.contains(id));
+    }
+
+    fn small(&self, e: &mut wgpu::CommandEncoder, from: &Tex, to: &Tex) {
+        let what =
+            [Give::Nothing, Give::Nothing, Give::Nothing, Give::Sampler(&self.smooth), Give::Picture(&from.view)];
+        self.gpu.run(e, &self.p.small, &[&to.view], &what);
+    }
+
+    /// A small picture of the mask of a layer.
+    pub fn thumb(&self, layer: u64) -> Option<&Tex> {
+        self.stack.thumbs.get(&layer)
+    }
+
+    pub fn is_paint(layer: &Layer) -> bool {
+        layer.kind == LayerKind::Paint
+    }
+
+    /// Changes each time the finished maps do.
+    pub fn made(&self) -> u64 {
+        self.stack.made
+    }
+}

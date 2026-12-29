@@ -84,6 +84,26 @@ pub fn unwrap(mesh: &QuadMesh, settings: &Settings) -> Unwrap {
 }
 
 impl Unwrap {
+    /// A map the file came with.
+    pub fn given(mesh: &QuadMesh, at: Vec<[Vec2; 4]>) -> Self {
+        let edges = mesh.edges();
+        let corner = |f: u32, v: u32| at[f as usize][mesh.faces[f as usize].iter().position(|&x| x == v).unwrap_or(0)];
+        let is_seam: Vec<bool> = edges
+            .ends
+            .iter()
+            .zip(&edges.faces)
+            .map(|(ends, &[f, g])| g == NONE || ends.iter().any(|&v| corner(f, v).distance(corner(g, v)) > 1e-5))
+            .collect();
+        let charts = charts_of(mesh, &edges, &is_seam);
+        let mut out = Self { is_seam, island_of: vec![NONE; mesh.faces.len()], at, ..Self::default() };
+        for (i, faces) in charts.into_iter().enumerate() {
+            faces.iter().for_each(|&f| out.island_of[f as usize] = i as u32);
+            out.islands.push(Island { faces, ..Island::default() });
+        }
+        out.measure(mesh);
+        out
+    }
+
     /// The island at a place on the model.
     pub fn island_at(&self, mesh: &QuadMesh, at: Vec3) -> Option<u32> {
         let far = |f: &usize| mesh.center(*f).distance_squared(at);
@@ -93,7 +113,8 @@ impl Unwrap {
     fn move_island(&mut self, mesh: &QuadMesh, place: &Place) {
         let Some(i) = self.island_at(mesh, place.at) else { return };
         let faces = self.islands[i as usize].faces.clone();
-        let corners = || faces.iter().flat_map(|&f| (0..QuadMesh::corners(&mesh.faces[f as usize]).len()).map(move |k| (f, k)));
+        let corners =
+            || faces.iter().flat_map(|&f| (0..QuadMesh::corners(&mesh.faces[f as usize]).len()).map(move |k| (f, k)));
         let (mut low, mut high) = (Vec2::INFINITY, Vec2::NEG_INFINITY);
         for (f, k) in corners() {
             let p = self.at[f as usize][k];

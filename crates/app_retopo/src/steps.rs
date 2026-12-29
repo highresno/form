@@ -9,13 +9,35 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Step {
     /// A line that becomes an edge between quads. Not `firm`: the quads only run along it.
-    Guide { line: Vec<Vec3>, firm: bool },
+    Guide {
+        line: Vec<Vec3>,
+        firm: bool,
+    },
     /// More quads here, or fewer: 2 is twice as many along each side.
-    Density { path: Vec<Vec3>, radius: f32, finer: f32 },
-    Move { at: Vec3, by: Vec3, radius: f32 },
-    Relax { path: Vec<Vec3>, radius: f32, amount: f32 },
-    AddLoop { at: Vec3, along: Vec3, place: f32 },
-    RemoveLoop { at: Vec3, along: Vec3 },
+    Density {
+        path: Vec<Vec3>,
+        radius: f32,
+        finer: f32,
+    },
+    Move {
+        at: Vec3,
+        by: Vec3,
+        radius: f32,
+    },
+    Relax {
+        path: Vec<Vec3>,
+        radius: f32,
+        amount: f32,
+    },
+    AddLoop {
+        at: Vec3,
+        along: Vec3,
+        place: f32,
+    },
+    RemoveLoop {
+        at: Vec3,
+        along: Vec3,
+    },
 }
 
 impl Step {
@@ -272,10 +294,7 @@ pub fn line(mesh: &QuadMesh, edges: &Edges, start: u32) -> Option<Vec<u32>> {
         }
         // The one that shares no face with this one.
         let own = edges.faces[edge as usize];
-        near.iter()
-            .copied()
-            .find(|&e| e != edge && !edges.faces[e as usize].iter().any(|f| own.contains(f)))
-            .map(Some)
+        near.iter().copied().find(|&e| e != edge && !edges.faces[e as usize].iter().any(|f| own.contains(f))).map(Some)
     };
     let mut out = vec![start];
     for end in 0..2 {

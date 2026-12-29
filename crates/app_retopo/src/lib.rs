@@ -99,7 +99,13 @@ impl Piece {
 }
 
 /// Lays quads over a part. `mirrors`: planes it is the same on both sides of, as an axis and a place on it.
-pub fn remesh(piece: &Piece, part: u32, settings: &Settings, steps: &[Step], mirrors: &[(usize, f32)]) -> Option<QuadMesh> {
+pub fn remesh(
+    piece: &Piece,
+    part: u32,
+    settings: &Settings,
+    steps: &[Step],
+    mirrors: &[(usize, f32)],
+) -> Option<QuadMesh> {
     let [low, high] = piece.bounds();
     let size = (high - low).max_element();
     let through: Vec<(usize, f32)> = mirrors
@@ -157,7 +163,9 @@ fn faults(mesh: &QuadMesh, piece: &Piece) -> usize {
         .filter(|&f| {
             let n = mesh.area_normal(f);
             let over = piece.tree.nearest(mesh.center(f)).is_some_and(|near| {
-                let own = app_mesh::triangle_normal(piece.triangles[near.triangle as usize].map(|i| piece.points[i as usize]));
+                let own = app_mesh::triangle_normal(
+                    piece.triangles[near.triangle as usize].map(|i| piece.points[i as usize]),
+                );
                 own.dot(n) < -0.2 * n.length()
             });
             over || QuadMesh::corners(&mesh.faces[f]).iter().all(|&v| n.dot(normals[v as usize]) < 0.0)
@@ -211,7 +219,8 @@ fn lay(piece: &Piece, part: u32, settings: &Settings, steps: &[Step]) -> Option<
     };
     even::even_out(&mut s, &ground, 5);
     log::debug!("{:?} even: {} triangles", clock.elapsed(), s.f.len());
-    let near = |line: &[Vec3]| line.iter().any(|p| piece.tree.nearest(*p).is_some_and(|n| f64::from(n.distance) < quad * 0.5));
+    let near =
+        |line: &[Vec3]| line.iter().any(|p| piece.tree.nearest(*p).is_some_and(|n| f64::from(n.distance) < quad * 0.5));
     let mut pulls = Vec::new();
     for step in steps {
         if let Step::Guide { line, firm } = step
@@ -232,7 +241,9 @@ fn lay(piece: &Piece, part: u32, settings: &Settings, steps: &[Step]) -> Option<
     log::debug!("{:?} field: {} odd points", clock.elapsed(), field.odd_points(&s).iter().filter(|o| **o).count());
     let denser: Vec<(&[Vec3], f32, f32)> = steps
         .iter()
-        .filter_map(|s| if let Step::Density { path, radius, finer } = s { Some((&path[..], *radius, *finer)) } else { None })
+        .filter_map(|s| {
+            if let Step::Density { path, radius, finer } = s { Some((&path[..], *radius, *finer)) } else { None }
+        })
         .collect();
     let finer = (!denser.is_empty()).then(|| {
         let one = |f: &[u32; 3]| {

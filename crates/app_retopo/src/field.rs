@@ -1,7 +1,7 @@
 //! Which way the quads run: a cross on every triangle, along sharp edges and guides, along the bends, even in between.
 
-use crate::surf::{Surf, prev};
 use crate::solve::Solver;
+use crate::surf::{Surf, prev};
 use app_mesh::NONE;
 use glam::{DVec2, DVec3};
 use rayon::prelude::*;
@@ -202,7 +202,8 @@ impl Field {
         (0..s.p.len() as u32)
             .map(|v| {
                 let fan = s.fan(v);
-                if fan.is_empty() || fan.iter().any(|&h| s.twin[h as usize] == NONE || s.twin[prev(h) as usize] == NONE) {
+                if fan.is_empty() || fan.iter().any(|&h| s.twin[h as usize] == NONE || s.twin[prev(h) as usize] == NONE)
+                {
                     return false;
                 }
                 fan.iter().map(|&h| u32::from(self.turns(s, h))).sum::<u32>() % 4 != 0

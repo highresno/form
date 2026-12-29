@@ -19,7 +19,12 @@ fn main() {
     let u = app_uv::unwrap(&mesh, &app_uv::Settings::default());
     println!(
         "{} quads, {} islands, {:.0} % used, stretch {:.1} %, overlap {}, {:?}",
-        mesh.faces.len(), u.islands.len(), u.used * 100.0, u.stretch * 100.0, u.overlaps(&mesh), clock.elapsed()
+        mesh.faces.len(),
+        u.islands.len(),
+        u.used * 100.0,
+        u.stretch * 100.0,
+        u.overlaps(&mesh),
+        clock.elapsed()
     );
     let n = 900;
     let mut picture = image::RgbImage::from_pixel(n, n, image::Rgb([24, 24, 27]));

@@ -56,11 +56,16 @@ impl Bvh {
             if to - from <= LEAF {
                 continue;
             }
-            let [c0, c1] = order[from..to]
-                .iter()
-                .fold(empty, |[a, b], i| [a.min(mids[*i as usize]), b.max(mids[*i as usize])]);
+            let [c0, c1] =
+                order[from..to].iter().fold(empty, |[a, b], i| [a.min(mids[*i as usize]), b.max(mids[*i as usize])]);
             let wide = c1 - c0;
-            let axis = if wide.x > wide.y && wide.x > wide.z { 0 } else if wide.y > wide.z { 1 } else { 2 };
+            let axis = if wide.x > wide.y && wide.x > wide.z {
+                0
+            } else if wide.y > wide.z {
+                1
+            } else {
+                2
+            };
             if wide[axis] <= 0.0 {
                 if to - from > 64 {
                     let half = (from + to) / 2;
@@ -68,7 +73,8 @@ impl Bvh {
                 }
                 continue;
             }
-            let bin = |i: u32| (((mids[i as usize][axis] - c0[axis]) / wide[axis] * BINS as f32) as usize).min(BINS - 1);
+            let bin =
+                |i: u32| (((mids[i as usize][axis] - c0[axis]) / wide[axis] * BINS as f32) as usize).min(BINS - 1);
             let mut bins = [(empty, 0usize); BINS];
             for i in &order[from..to] {
                 let b = &mut bins[bin(*i)];

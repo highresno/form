@@ -1,7 +1,7 @@
 //! Where to cut. By itself at sharp turns, then more where a piece would stretch, and always as he has marked it.
 
-use crate::flat::{Laid, lay_flat};
 use crate::Settings;
+use crate::flat::{Laid, lay_flat};
 use app_mesh::{Edges, NONE, QuadMesh};
 use app_retopo::steps::{line, nearest_edge};
 use glam::{Vec2, Vec3};
@@ -44,11 +44,8 @@ type Cut = (Vec<bool>, Vec<Vec<u32>>, Vec<Vec<[Vec2; 4]>>);
 pub fn cut_up(mesh: &QuadMesh, edges: &Edges, settings: &Settings) -> Cut {
     let normal: Vec<Vec3> = (0..mesh.faces.len()).map(|f| mesh.area_normal(f).normalize_or_zero()).collect();
     let limit = settings.angle.to_radians().cos();
-    let mut is_seam: Vec<bool> = edges
-        .faces
-        .iter()
-        .map(|&[f, g]| g == NONE || normal[f as usize].dot(normal[g as usize]) < limit)
-        .collect();
+    let mut is_seam: Vec<bool> =
+        edges.faces.iter().map(|&[f, g]| g == NONE || normal[f as usize].dot(normal[g as usize]) < limit).collect();
     // What he has marked, and what follows from it.
     let mut held: HashMap<u32, bool> = HashMap::new();
     for mark in &settings.marks {
@@ -69,7 +66,9 @@ pub fn cut_up(mesh: &QuadMesh, edges: &Edges, settings: &Settings) -> Cut {
             .into_par_iter()
             .map(|faces| {
                 let cuts = open_up(mesh, edges, &faces, &is_seam);
-                let laid = cuts.as_ref().and_then(|c| lay_flat(mesh, edges, &faces, |e| is_seam[e as usize] || c.contains(&e)));
+                let laid = cuts
+                    .as_ref()
+                    .and_then(|c| lay_flat(mesh, edges, &faces, |e| is_seam[e as usize] || c.contains(&e)));
                 (faces, cuts.unwrap_or_default(), laid)
             })
             .collect();
@@ -127,7 +126,9 @@ fn open_up(mesh: &QuadMesh, edges: &Edges, faces: &[u32], is_seam: &[bool]) -> O
         .iter()
         .flat_map(|&f| edges.of_face[f as usize])
         .filter(|&e| {
-            e != NONE && !is_seam[e as usize] && edges.faces[e as usize].iter().all(|f| *f != NONE && inside.contains(f))
+            e != NONE
+                && !is_seam[e as usize]
+                && edges.faces[e as usize].iter().all(|f| *f != NONE && inside.contains(f))
         })
         .collect();
     let (mut seen, mut queue) = (HashSet::from([faces[0]]), VecDeque::from([faces[0]]));
@@ -149,7 +150,10 @@ fn open_up(mesh: &QuadMesh, edges: &Edges, faces: &[u32], is_seam: &[bool]) -> O
     let rim: HashSet<u32> = faces
         .iter()
         .flat_map(|&f| edges.of_face[f as usize])
-        .filter(|&e| e != NONE && (is_seam[e as usize] || edges.faces[e as usize].iter().any(|f| *f == NONE || !inside.contains(f))))
+        .filter(|&e| {
+            e != NONE
+                && (is_seam[e as usize] || edges.faces[e as usize].iter().any(|f| *f == NONE || !inside.contains(f)))
+        })
         .flat_map(|e| edges.ends[e as usize])
         .collect();
     let mut ends: Vec<u32> = at.iter().filter(|(v, l)| l.len() == 1 && !rim.contains(v)).map(|(v, _)| *v).collect();
@@ -268,9 +272,8 @@ fn split(
 ) -> Vec<Vec<u32>> {
     let axes = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z];
     let sorted = |centers: &[Vec3]| -> Vec<Vec<u32>> {
-        let nearest = |n: Vec3| {
-            (0..centers.len()).max_by(|a, b| n.dot(centers[*a]).total_cmp(&n.dot(centers[*b]))).unwrap_or(0)
-        };
+        let nearest =
+            |n: Vec3| (0..centers.len()).max_by(|a, b| n.dot(centers[*a]).total_cmp(&n.dot(centers[*b]))).unwrap_or(0);
         let mut own: HashMap<u32, usize> = faces.iter().map(|&f| (f, nearest(normal[f as usize]))).collect();
         // Straight borders: a face goes with most of its neighbours when it is about as good there.
         for _ in 0..8 {
@@ -309,9 +312,16 @@ fn split(
         if parts.len() < 2 {
             // Or simply across the middle.
             let mids: Vec<Vec3> = faces.iter().map(|&f| mesh.center(f as usize)).collect();
-            let (low, high) = mids.iter().fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(a, b), p| (a.min(*p), b.max(*p)));
+            let (low, high) =
+                mids.iter().fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(a, b), p| (a.min(*p), b.max(*p)));
             let wide = high - low;
-            let k = if wide.x > wide.y && wide.x > wide.z { 0 } else if wide.y > wide.z { 1 } else { 2 };
+            let k = if wide.x > wide.y && wide.x > wide.z {
+                0
+            } else if wide.y > wide.z {
+                1
+            } else {
+                2
+            };
             let side: HashMap<u32, bool> =
                 faces.iter().zip(&mids).map(|(&f, p)| (f, p[k] > (low[k] + high[k]) / 2.0)).collect();
             parts = pieces(faces, edges, |e, f, g| side[&f] == side[&g] || !may_cut(e));
@@ -320,7 +330,9 @@ fn split(
     // Crumbs go with the largest neighbour.
     let least = (faces.len() / 40).clamp(1, 12);
     while parts.len() > 2 {
-        let Some(i) = (0..parts.len()).filter(|&i| parts[i].len() <= least).min_by_key(|&i| parts[i].len()) else { break };
+        let Some(i) = (0..parts.len()).filter(|&i| parts[i].len() <= least).min_by_key(|&i| parts[i].len()) else {
+            break;
+        };
         let small = parts.swap_remove(i);
         let mut touch: HashMap<usize, usize> = HashMap::new();
         for &f in &small {

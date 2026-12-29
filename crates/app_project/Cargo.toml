@@ -1,0 +1,18 @@
+[package]
+name = "app_project"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+app_mesh.workspace = true
+app_retopo.workspace = true
+app_uv.workspace = true
+glam.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true

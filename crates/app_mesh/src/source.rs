@@ -165,8 +165,11 @@ pub(crate) fn smooth_normals(points: &[Vec3], triangles: &[[u32; 3]], angle: f32
     }
     let corner = |f: usize, i: u32| {
         let near = &around[start[i as usize] as usize..start[i as usize + 1] as usize];
-        let sum: Vec3 =
-            near.iter().filter(|(g, _)| flat[*g as usize].dot(flat[f]) >= limit).map(|(g, w)| flat[*g as usize] * *w).sum();
+        let sum: Vec3 = near
+            .iter()
+            .filter(|(g, _)| flat[*g as usize].dot(flat[f]) >= limit)
+            .map(|(g, w)| flat[*g as usize] * *w)
+            .sum();
         sum.try_normalize().unwrap_or(flat[f])
     };
     triangles.iter().enumerate().map(|(f, t)| t.map(|i| corner(f, i))).collect()

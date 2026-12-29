@@ -139,7 +139,10 @@ fn cut_polygon(points: &[Vec3]) -> Vec<[usize; 3]> {
             let (a, b, c) = (left[(i + m - 1) % m], left[i], left[(i + 1) % m]);
             let empty = || {
                 left.iter().all(|&p| {
-                    [a, b, c].iter().any(|&q| points[q] == points[p]) || turn(a, b, p) < 0.0 || turn(b, c, p) < 0.0 || turn(c, a, p) < 0.0
+                    [a, b, c].iter().any(|&q| points[q] == points[p])
+                        || turn(a, b, p) < 0.0
+                        || turn(b, c, p) < 0.0
+                        || turn(c, a, p) < 0.0
                 })
             };
             turn(a, b, c) > 0.0 && empty()
@@ -284,7 +287,14 @@ impl Gltf<'_> {
         Mat4::from_scale_rotation_translation(s.into(), Quat::from_array(r).normalize(), t.into())
     }
 
-    fn add_node(&self, at: u64, above: Mat4, deep: usize, raw: &mut Raw, flags: &mut [bool; 2]) -> Result<(), ImportError> {
+    fn add_node(
+        &self,
+        at: u64,
+        above: Mat4,
+        deep: usize,
+        raw: &mut Raw,
+        flags: &mut [bool; 2],
+    ) -> Result<(), ImportError> {
         let node = self.json["nodes"].get(at as usize).ok_or(ImportError::Damaged)?;
         let matrix = above * Self::matrix(node);
         if let Some(mesh) = node["mesh"].as_u64().and_then(|m| self.json["meshes"].get(m as usize)) {
@@ -327,7 +337,13 @@ impl Gltf<'_> {
         let mut triangles: Vec<[u32; 3]> = match kind {
             4 => index.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect(),
             5 => (2..index.len())
-                .map(|i| if i % 2 == 0 { [index[i - 2], index[i - 1], index[i]] } else { [index[i - 1], index[i - 2], index[i]] })
+                .map(|i| {
+                    if i % 2 == 0 {
+                        [index[i - 2], index[i - 1], index[i]]
+                    } else {
+                        [index[i - 1], index[i - 2], index[i]]
+                    }
+                })
                 .collect(),
             _ => (2..index.len()).map(|i| [index[0], index[i - 1], index[i]]).collect(),
         };
@@ -341,7 +357,9 @@ impl Gltf<'_> {
         let turned = glam::Mat3::from_mat4(matrix).inverse().transpose();
         for t in triangles {
             raw.triangles.push(t.map(|i| i + first));
-            let normal = |i: u32| normals.as_ref().map_or(Vec3::ZERO, |(n, _)| z_up(turned * v3(n, i as usize)).normalize_or_zero());
+            let normal = |i: u32| {
+                normals.as_ref().map_or(Vec3::ZERO, |(n, _)| z_up(turned * v3(n, i as usize)).normalize_or_zero())
+            };
             raw.normals.push(t.map(normal));
             let coord = |i: u32| {
                 let i = i as usize * 2;

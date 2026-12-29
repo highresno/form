@@ -134,9 +134,7 @@ fn case_latch(p: Vec3, x: f32) -> f32 {
 }
 
 fn field_case() -> Vec<Piece> {
-    let latch = |name, x| {
-        on(vec3(x, -0.72, 0.17), vec3(0.12, 0.06, 0.2), name, move |p| case_latch(p, x))
-    };
+    let latch = |name, x| on(vec3(x, -0.72, 0.17), vec3(0.12, 0.06, 0.2), name, move |p| case_latch(p, x));
     vec![
         on(vec3(0.0, 0.0, -0.2), vec3(1.05, 0.68, 0.36), "Base", case_base),
         on(vec3(0.0, 0.0, 0.34), vec3(1.08, 0.71, 0.17), "Lid", case_lid),

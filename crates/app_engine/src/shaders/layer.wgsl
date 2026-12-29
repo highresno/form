@@ -1,0 +1,213 @@
+struct Layer {
+    color: vec4f,      // rgb, kind
+    matter: vec4f,     // roughness, metal, height, opacity
+    effects: vec4f,    // vary, grain, rim, seed
+    channels: vec4f,
+    pattern: vec4f,    // kind, tiles, amount, relief
+    second: vec4f,     // rgb, seed
+    extra: array<vec4f, 3>,   // for roughness, metal, height: kind + seed * 32, tiles, low, high
+    picture: vec4f,    // tiles, level, is there, relief
+    more: vec4f,       // blend, first, lowest, highest
+    flags: vec4f,      // invert mask, world size of a pixel, -, -
+}
+struct MaskOne { values: vec4f, kind: f32, seed: f32, mode: f32, invert: f32, part: f32, pattern: f32, level: f32, tiles: f32, z: vec4f }
+
+@group(0) @binding(0) var<uniform> u: Layer;
+@group(0) @binding(1) var normals: texture_2d<f32>;
+@group(0) @binding(2) var light: texture_2d<f32>;
+@group(0) @binding(3) var places: texture_2d<f32>;
+@group(0) @binding(4) var c0: texture_2d<f32>;
+@group(0) @binding(5) var c1: texture_2d<f32>;
+@group(0) @binding(6) var c2: texture_2d<f32>;
+@group(0) @binding(7) var a0: texture_2d<f32>;
+@group(0) @binding(8) var a1: texture_2d<f32>;
+@group(0) @binding(9) var a2: texture_2d<f32>;
+@group(0) @binding(10) var mask_in: texture_2d<f32>;
+@group(0) @binding(11) var p0: texture_2d<f32>;
+@group(0) @binding(12) var p1: texture_2d<f32>;
+@group(0) @binding(13) var p2: texture_2d<f32>;
+@group(0) @binding(14) var tiled: sampler;
+@group(0) @binding(15) var<uniform> m: MaskOne;
+
+struct Out { @location(0) a: vec4f, @location(1) b: vec4f, @location(2) c: vec4f }
+
+/// A picture laid on from three sides, and what it does to the normal.
+struct Laid { v: vec4f, bend: vec3f }
+fn sides(N: vec3f) -> vec3f {
+    let w = pow(abs(N), vec3f(8.));
+    return w / (w.x + w.y + w.z);
+}
+fn lay(t: texture_2d<f32>, P: vec3f, N: vec3f, tiles: f32, level: f32, is_normal: bool) -> Laid {
+    let w = sides(N);
+    let q = P * .5 * tiles;
+    let f = sign(N);
+    // Down in a picture is down on the model, and nothing is mirrored.
+    let x = textureSampleLevel(t, tiled, vec2f(q.y * f.x, -q.z), level);
+    let y = textureSampleLevel(t, tiled, vec2f(-q.x * f.y, -q.z), level);
+    let z = textureSampleLevel(t, tiled, vec2f(q.x, -q.y * f.z), level);
+    if (!is_normal) { return Laid(x * w.x + y * w.y + z * w.z, vec3f(0.)); }
+    let a = x.xy * 2. - 1.;
+    let b = y.xy * 2. - 1.;
+    let c = z.xy * 2. - 1.;
+    let bend = vec3f(0., a.x * f.x, a.y) * w.x + vec3f(-b.x * f.y, 0., b.y) * w.y + vec3f(c.x, c.y * f.z, 0.) * w.z;
+    return Laid(vec4f(0.), bend);
+}
+
+/// What the layer is made of, before its mask. Colours are multiplied with their cover.
+@fragment fn content(s: Screen) -> Out {
+    let p = vec2i(s.at.xy);
+    let kind = u32(u.color.w);
+    if (kind == 2u) {
+        return Out(vec4f(textureLoad(c0, p, 0).rgb, 1.), textureLoad(c1, p, 0), vec4f(.5, .5, .5, 0.));
+    }
+    let place = textureLoad(places, p, 0);
+    if (place.w < .5) { return Out(vec4f(0.), vec4f(0.), vec4f(.5, .5, .5, 0.)); }
+    let P = place.xyz;
+    let N = normalize(textureLoad(normals, p, 0).xyz);
+    var c = u.color.rgb;
+    var cover = 1.;
+    var rough = u.matter.x;
+    var metal = u.matter.y;
+    var high = u.matter.z;
+    var bend = vec3f(0.);
+    if (kind == 1u) {
+        let own = textureLoad(a0, p, 0);
+        cover = own.a;
+        c = own.rgb / max(own.a, .001);
+    }
+    if (u.picture.z > .5) {
+        // Tinted by the colour of the layer: white leaves the picture alone.
+        c = lay(p0, P, N, u.picture.x, u.picture.y, false).v.rgb * c;
+        let r = lay(p2, P, N, u.picture.x, u.picture.y, false).v;
+        rough = clamp(r.x + (rough - .5), 0., 1.);
+        metal = max(r.y, metal);
+        high += (r.z - .5) * u.picture.w;
+        bend = lay(p1, P, N, u.picture.x, u.picture.y, true).bend;
+    }
+    let pk = u32(u.pattern.x);
+    if (pk > 0u) {
+        let t = pattern(pk, P, N, u.pattern.y, u.second.w);
+        c = mix(c, u.second.rgb, t.x * u.pattern.z);
+        high += t.y * u.pattern.w;
+    }
+    var ways = array<f32, 3>(rough, metal, high);
+    for (var i = 0; i < 3; i++) {
+        let e = u.extra[i];
+        if (e.x < .5) { continue; }
+        let t = pattern(u32(e.x) % 32u, P, N, e.y, floor(e.x / 32.));
+        ways[i] = mix(e.z, e.w, t.x);
+    }
+    rough = ways[0]; metal = ways[1]; high = ways[2];
+    let seed = u.effects.w;
+    let v = fbm(P * 3.1 + seed * 2.3) - .5;
+    let v2 = fbm(P * 21. + seed) - .5;
+    let vary = u.effects.x;
+    let grain = u.effects.y;
+    c = clamp(c * (1. + v * vary * 1.6 + v2 * vary * .6) + v * vary * .08, vec3f(0.), vec3f(1.));
+    rough = clamp(rough + v2 * grain * 1.2 + v * grain * .6, 0., 1.);
+    high += v2 * grain * .35;
+    return Out(vec4f(c * cover, cover), vec4f(rough, metal, high, 1.), vec4f(bend * .5 + .5, 1.));
+}
+
+/// One more thing on the mask.
+@fragment fn mask_one(s: Screen) -> @location(0) vec4f {
+    let p = vec2i(s.at.xy);
+    let place = textureLoad(places, p, 0);
+    if (place.w < .5) { return vec4f(0.); }
+    let N = normalize(textureLoad(normals, p, 0).xyz);
+    let l = textureLoad(light, p, 0);
+    let kind = u32(m.kind);
+    var g = 1.;
+    if (kind == 9u) {
+        g = step(abs(place.w - 1. - m.part), .5);
+    } else if (kind == 10u || kind == 11u) {
+        if (kind == 10u) { g = pattern(u32(m.pattern), place.xyz, N, m.tiles, m.seed).x; }
+        else { g = lay(p0, place.xyz + m.seed * .173, N, m.tiles, m.level, false).v.r; }
+        g += (fbm(place.xyz * 9. + m.seed) - .5) * m.values.w * .5;
+        let t = 1. - m.values.x;
+        let so = mix(.5, .02, m.values.y);
+        g = smoothstep(t - so, t + so, g);
+    } else {
+        g = wear(kind, m.values, m.seed, place.xyz, N, l.r, l.g * 2. - 1., m.z.xy);
+    }
+    if (m.invert > .5) { g = 1. - g; }
+    let old = textureLoad(mask_in, p, 0).r;
+    switch (u32(m.mode)) {
+        case 1u: { return vec4f(clamp(old + g, 0., 1.)); }
+        case 2u: { return vec4f(old * (1. - g)); }
+        case 3u: { return vec4f(max(old, g)); }
+        default: { return vec4f(old * g); }
+    }
+}
+/// The painted mask on top, and the whole turned around.
+@fragment fn mask_paint(s: Screen) -> @location(0) vec4f {
+    let p = vec2i(s.at.xy);
+    var g = textureLoad(mask_in, p, 0).r;
+    if (u.flags.x > .5) { g = 1. - g; }
+    return vec4f(g * textureLoad(a0, p, 0).r);
+}
+
+fn blend(k: u32, b: vec3f, s: vec3f) -> vec3f {
+    switch (k) {
+        case 1u: { return b * s; }
+        case 2u: { return 1. - (1. - b) * (1. - s); }
+        case 3u: { return mix(2. * b * s, 1. - 2. * (1. - b) * (1. - s), step(vec3f(.5), b)); }
+        case 4u: { return min(b + s, vec3f(1.)); }
+        case 5u: { return min(b, s); }
+        case 6u: { return max(b, s); }
+        default: { return s; }
+    }
+}
+@fragment fn put(s: Screen) -> Out {
+    let p = vec2i(s.at.xy);
+    if (u.more.y > .5) { return Out(vec4f(.62, .62, .64, 1.), vec4f(.55, 0., 0., 1.), vec4f(.5, .5, .5, 1.)); }
+    var o = Out(textureLoad(c0, p, 0), textureLoad(c1, p, 0), textureLoad(c2, p, 0));
+    let own = textureLoad(a0, p, 0);
+    let b = textureLoad(a1, p, 0);
+    let n = textureLoad(a2, p, 0);
+    let g = textureLoad(mask_in, p, 0).r * own.a;
+    let a = g * u.matter.w;
+    let c = own.rgb / max(own.a, .001);
+    let is_adjust = u.color.w > 1.5;
+    if (u.channels.x > .5) { o.a = vec4f(mix(o.a.rgb, blend(u32(u.more.x), o.a.rgb, c), a), 1.); }
+    if (u.channels.y > .5) { o.b.x = mix(o.b.x, b.x, a); }
+    if (u.channels.z > .5) { o.b.y = mix(o.b.y, b.y, a); }
+    if (u.channels.w > .5) {
+        if (is_adjust) { o.b.z = mix(o.b.z, b.z, a); } else { o.b.z += b.z * a; }
+        o.c = vec4f(mix(o.c.rgb, n.rgb, a * n.a), 1.);
+    }
+    if (!is_adjust) { o.b.z += u.effects.z * smoothstep(0., .9, g) * u.matter.w; }
+    return o;
+}
+
+/// The finished maps: colour; roughness, metal, shade, height; the normal in the world of the model.
+@fragment fn finish(s: Screen) -> Out {
+    let p = vec2i(s.at.xy);
+    let c = textureLoad(c0, p, 0);
+    let b = textureLoad(c1, p, 0);
+    let place = textureLoad(places, p, 0);
+    var N = normalize(textureLoad(normals, p, 0).xyz);
+    if (place.w > .5) {
+        let size = vec2i(textureDimensions(places)) - 1;
+        let e = vec2i(1, 0);
+        let r = clamp(p + e.xy, vec2i(0), size); let l = clamp(p - e.xy, vec2i(0), size);
+        let d = clamp(p + e.yx, vec2i(0), size); let t = clamp(p - e.yx, vec2i(0), size);
+        let pr = textureLoad(places, r, 0); let pl = textureLoad(places, l, 0);
+        let pd = textureLoad(places, d, 0); let pt = textureLoad(places, t, 0);
+        let U = pr.xyz - pl.xyz;
+        let V = pd.xyz - pt.xyz;
+        let far = u.flags.y * 8.;
+        let same = all(vec4f(pr.w, pl.w, pd.w, pt.w) == vec4f(place.w));
+        if (same && length(U) < far && length(V) < far) {
+            let hu = (textureLoad(c1, r, 0).z - textureLoad(c1, l, 0).z) * .02;
+            let hv = (textureLoad(c1, d, 0).z - textureLoad(c1, t, 0).z) * .02;
+            let x = cross(V, N);
+            let y = cross(N, U);
+            let det = dot(U, x);
+            if (abs(det) > 1e-14) { N = normalize(abs(det) * N - sign(det) * (hu * x + hv * y)); }
+        }
+        let bend = textureLoad(c2, p, 0).rgb * 2. - 1.;
+        N = normalize(N + (bend - N * dot(bend, N)));
+    }
+    return Out(vec4f(c.rgb, 1.), vec4f(clamp(b.x, .02, 1.), b.y, textureLoad(light, p, 0).r, clamp(b.z * .5 + .5, 0., 1.)), vec4f(N * .5 + .5, 1.));
+}

@@ -438,9 +438,8 @@ impl Surf {
         let [pa, pb, pc, pd] = [a, b, c, d].map(|i| self.at(i));
         let triangles = [(pa, pb, pc), (pb, pa, pd), (pc, pd, pb), (pd, pc, pa)];
         let cross = triangles.map(|(a, b, c)| (b - a).cross(c - a));
-        let long = triangles.map(|(a, b, c)| {
-            a.distance_squared(b).max(b.distance_squared(c)).max(c.distance_squared(a)).max(1e-300)
-        });
+        let long = triangles
+            .map(|(a, b, c)| a.distance_squared(b).max(b.distance_squared(c)).max(c.distance_squared(a)).max(1e-300));
         let [s1, s2] = [h, g].map(|e| self.side[e as usize / 3]);
         let n = (s1 + s2).normalize_or_zero();
         // How round a triangle is, below zero when it lies on its back.
@@ -451,7 +450,8 @@ impl Surf {
         }
         let wide = (pa - pc).angle_between(pb - pc) + (pa - pd).angle_between(pb - pd);
         let is_flat = s1.dot(s2) > 0.8 && (2..4).all(|i| cross[i].dot(n) > 0.8 * cross[i].length());
-        (is_flat && (wide > std::f64::consts::PI + 1e-6 || (before < 0.01 && after > before * 2.0))) || (before < 0.0 && after > 0.1)
+        (is_flat && (wide > std::f64::consts::PI + 1e-6 || (before < 0.01 && after > before * 2.0)))
+            || (before < 0.0 && after > 0.1)
     }
 
     pub fn flip_all(&mut self) {

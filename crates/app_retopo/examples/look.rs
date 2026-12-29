@@ -15,8 +15,10 @@ fn main() {
     let only: Option<usize> = args.get(4).and_then(|t| t.parse().ok());
     let pieces: Vec<Piece> = (0..source.parts.len()).map(|i| Piece::new(&source, i)).collect();
     let shares = app_retopo::share(&pieces.iter().collect::<Vec<_>>(), quads as u32);
-    let mirrors: Vec<(usize, f32)> = std::env::var("MIRROR").map_or(vec![], |m| m.chars().map(|c| ("xyz".find(c).unwrap_or(0), 0.0)).collect());
-    let steps: Vec<app_retopo::Step> = std::env::var("STEPS").ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let mirrors: Vec<(usize, f32)> =
+        std::env::var("MIRROR").map_or(vec![], |m| m.chars().map(|c| ("xyz".find(c).unwrap_or(0), 0.0)).collect());
+    let steps: Vec<app_retopo::Step> =
+        std::env::var("STEPS").ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     let mut mesh = QuadMesh::default();
     for (i, piece) in pieces.iter().enumerate() {
         if only.is_some_and(|o| o != i) {
@@ -36,11 +38,16 @@ fn main() {
         m.faces.iter().for_each(|f| QuadMesh::corners(f).iter().for_each(|&v| count[v as usize] += 1));
         let odd = count.iter().filter(|c| **c != 4).count();
         let folds = (0..m.faces.len())
-            .filter(|&f| QuadMesh::corners(&m.faces[f]).iter().any(|&v| m.area_normal(f).dot(normals[v as usize]) < 0.0))
+            .filter(|&f| {
+                QuadMesh::corners(&m.faces[f]).iter().any(|&v| m.area_normal(f).dot(normals[v as usize]) < 0.0)
+            })
             .count();
         println!(
             "{:14} wanted {own:5} got {:5} quads {:3} triangles, rim {rim}, odd points {odd}, folds {folds}, {:?}",
-            source.parts[i].name, m.quad_count(), m.faces.len() - m.quad_count(), clock.elapsed()
+            source.parts[i].name,
+            m.quad_count(),
+            m.faces.len() - m.quad_count(),
+            clock.elapsed()
         );
         mesh.append(&m);
     }

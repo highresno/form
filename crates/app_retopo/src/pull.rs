@@ -112,7 +112,13 @@ pub fn pull(mut s: Surf, mut map: Map) -> Pulled {
         .collect();
     // Where the crossing is: at the nearest point, or better inside a triangle, or better on a sharp edge.
     let rank = |v: u32, ends: usize| {
-        if s.corner[v as usize] { Hold::Corner } else if ends > 0 { Hold::Edge } else { Hold::Free }
+        if s.corner[v as usize] {
+            Hold::Corner
+        } else if ends > 0 {
+            Hold::Edge
+        } else {
+            Hold::Free
+        }
     };
     let mut ends = vec![0usize; s.p.len()];
     for h in 0..s.twin.len() as u32 {
@@ -129,7 +135,12 @@ pub fn pull(mut s: Surf, mut map: Map) -> Pulled {
     };
     for h in 0..s.twin.len() as u32 {
         let v = s.from(h);
-        offer(group[v as usize], rank(v, ends[v as usize]), map.at[h as usize].distance(to[h as usize].as_dvec2()), s.at(v));
+        offer(
+            group[v as usize],
+            rank(v, ends[v as usize]),
+            map.at[h as usize].distance(to[h as usize].as_dvec2()),
+            s.at(v),
+        );
         if s.sharp[h as usize] {
             let n = crate::surf::next(h);
             let (a, b) = (map.at[h as usize], map.at[n as usize]);

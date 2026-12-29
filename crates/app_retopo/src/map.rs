@@ -222,7 +222,8 @@ impl<'a> Laying<'a> {
         let mut whole: Vec<usize> = whole.into_iter().map(|i| unknown[i]).collect();
         whole.sort_unstable();
         whole.dedup();
-        let mut all = Self { s, field, turn, cut, node, unknown, moves: vec![None; s.twin.len()], count, whole, late: vec![] };
+        let mut all =
+            Self { s, field, turn, cut, node, unknown, moves: vec![None; s.twin.len()], count, whole, late: vec![] };
         all.name_moves(odd);
         let _ = tracks;
         all
@@ -247,7 +248,10 @@ impl<'a> Laying<'a> {
             fan.into_iter().find(|&e| cut(e) && e != s.twin[h as usize])
         };
         for start in 0..s.twin.len() as u32 {
-            if !cut(start) || self.moves[start as usize].is_some() || self.moves[s.twin[start as usize] as usize].is_some() {
+            if !cut(start)
+                || self.moves[start as usize].is_some()
+                || self.moves[s.twin[start as usize] as usize].is_some()
+            {
                 continue;
             }
             let id = self.count;

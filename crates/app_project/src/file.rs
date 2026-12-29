@@ -1,0 +1,110 @@
+//! The project on disk: one file with the model inside, so it opens anywhere.
+
+use crate::{Model, Project};
+use app_mesh::{Part, Source};
+use glam::{Vec2, Vec3};
+use serde::{Deserialize, Serialize};
+use std::io::Write;
+use std::path::Path;
+
+const SIGN: &[u8; 8] = b"APP3D\0\0\x01";
+
+#[derive(Debug)]
+pub enum FileError {
+    Io(std::io::Error),
+    /// Not one of ours, or cut short.
+    Damaged,
+    /// Made by a later version.
+    Newer,
+}
+
+impl FileError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Io(_) => "file.io",
+            Self::Damaged => "file.damaged",
+            Self::Newer => "file.newer",
+        }
+    }
+}
+
+impl From<std::io::Error> for FileError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Head {
+    format: u32,
+    project: Project,
+    name: String,
+    parts: Vec<Part>,
+    points: usize,
+    triangles: usize,
+    has_uv: bool,
+}
+
+const FORMAT: u32 = 1;
+
+pub fn save(path: &Path, project: &Project, model: &Model) -> Result<(), FileError> {
+    let s = &model.source;
+    let head = Head {
+        format: FORMAT,
+        project: project.clone(),
+        name: s.name.clone(),
+        parts: s.parts.clone(),
+        points: s.points.len(),
+        triangles: s.triangles.len(),
+        has_uv: s.uvs.is_some(),
+    };
+    let head = serde_json::to_vec(&head).map_err(|e| FileError::Io(e.into()))?;
+    let mut out = Vec::with_capacity(head.len() + s.points.len() * 12 + s.triangles.len() * 50 + 16);
+    out.extend_from_slice(SIGN);
+    out.extend((head.len() as u64).to_le_bytes());
+    out.extend(head);
+    s.points.iter().flat_map(|p| p.to_array()).for_each(|x| out.extend(x.to_le_bytes()));
+    s.triangles.iter().flatten().for_each(|x| out.extend(x.to_le_bytes()));
+    s.normals.iter().flatten().flat_map(|p| p.to_array()).for_each(|x| out.extend(x.to_le_bytes()));
+    s.uvs.iter().flatten().flatten().flat_map(|p| p.to_array()).for_each(|x| out.extend(x.to_le_bytes()));
+    // Beside it first: when something goes wrong the old file is still whole.
+    let beside = path.with_extension("part");
+    let mut file = std::fs::File::create(&beside)?;
+    file.write_all(&out)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&beside, path)?;
+    Ok(())
+}
+
+pub fn open(path: &Path) -> Result<(Project, Model), FileError> {
+    let bytes = std::fs::read(path)?;
+    let rest = bytes.strip_prefix(SIGN).ok_or(FileError::Damaged)?;
+    let (long, rest) = rest.split_first_chunk::<8>().ok_or(FileError::Damaged)?;
+    let long = u64::from_le_bytes(*long) as usize;
+    let head = rest.get(..long).ok_or(FileError::Damaged)?;
+    let format = serde_json::from_slice::<serde_json::Value>(head).map_err(|_| FileError::Damaged)?["format"].as_u64();
+    if format.is_none_or(|f| f > u64::from(FORMAT)) {
+        return Err(FileError::Newer);
+    }
+    let head: Head = serde_json::from_slice(head).map_err(|_| FileError::Damaged)?;
+    let body = &rest[long..];
+    let words = head.points * 3 + head.triangles * (3 + 9 + if head.has_uv { 6 } else { 0 });
+    if body.len() != words * 4 {
+        return Err(FileError::Damaged);
+    }
+    let mut words = body.chunks_exact(4).map(|b| [b[0], b[1], b[2], b[3]]);
+    let mut number = || f32::from_le_bytes(words.next().unwrap_or_default());
+    let points: Vec<Vec3> = (0..head.points).map(|_| Vec3::new(number(), number(), number())).collect();
+    let mut index = || number().to_bits();
+    let triangles: Vec<[u32; 3]> = (0..head.triangles).map(|_| [index(), index(), index()]).collect();
+    if triangles.iter().flatten().any(|&i| i as usize >= head.points) {
+        return Err(FileError::Damaged);
+    }
+    let mut v3 = || Vec3::new(number(), number(), number());
+    let normals = (0..head.triangles).map(|_| [v3(), v3(), v3()]).collect();
+    let mut v2 = || Vec2::new(number(), number());
+    let uvs = head.has_uv.then(|| (0..head.triangles).map(|_| [v2(), v2(), v2()]).collect());
+    let source = Source { name: head.name, points, triangles, normals, uvs, parts: head.parts };
+    Ok((head.project, Model::new(source)))
+}

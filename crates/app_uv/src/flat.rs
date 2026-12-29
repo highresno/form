@@ -62,8 +62,11 @@ pub fn lay_flat(mesh: &QuadMesh, edges: &Edges, faces: &[u32], is_cut: impl Fn(u
     let mut bits = Vec::new();
     for (i, &f) in faces.iter().enumerate() {
         let c = of[i];
-        let halves: &[[usize; 3]] =
-            if mesh.faces[f as usize][3] == NONE { &[[0, 1, 2]] } else { &[[0, 1, 2], [0, 2, 3], [0, 1, 3], [1, 2, 3]] };
+        let halves: &[[usize; 3]] = if mesh.faces[f as usize][3] == NONE {
+            &[[0, 1, 2]]
+        } else {
+            &[[0, 1, 2], [0, 2, 3], [0, 1, 3], [1, 2, 3]]
+        };
         for t in halves {
             let at = t.map(|k| c[k]);
             let [a, b, d] = at.map(|i| solid[i]);
@@ -120,7 +123,9 @@ fn conform(bits: &[Bit], solid: &[DVec3]) -> Option<Vec<DVec2>> {
     }
     // Two points far apart are held.
     let far = |from: usize| {
-        (0..count).max_by(|a, b| solid[*a].distance(solid[from]).total_cmp(&solid[*b].distance(solid[from]))).unwrap_or(0)
+        (0..count)
+            .max_by(|a, b| solid[*a].distance(solid[from]).total_cmp(&solid[*b].distance(solid[from])))
+            .unwrap_or(0)
     };
     let a = far(0);
     let b = far(a);
@@ -194,10 +199,12 @@ fn settle(bits: &[Bit], flat: &mut [DVec2]) {
 }
 
 fn flips(bits: &[Bit], flat: &[DVec2]) -> usize {
-    bits.iter().filter(|b| {
-        let c = b.at.map(|i| flat[i]);
-        (c[1] - c[0]).perp_dot(c[2] - c[0]) <= 0.0
-    }).count()
+    bits.iter()
+        .filter(|b| {
+            let c = b.at.map(|i| flat[i]);
+            (c[1] - c[0]).perp_dot(c[2] - c[0]) <= 0.0
+        })
+        .count()
 }
 
 /// How far the two sizes of each triangle are from 1, on average.
