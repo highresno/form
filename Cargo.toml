@@ -1,0 +1,54 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+app_mesh = { path = "crates/app_mesh" }
+app_retopo = { path = "crates/app_retopo" }
+app_uv = { path = "crates/app_uv" }
+app_project = { path = "crates/app_project" }
+app_engine = { path = "crates/app_engine" }
+app_labels = { path = "crates/app_labels" }
+app_ui_kit = { path = "crates/app_ui_kit" }
+glam = { version = "0.30", features = ["serde", "bytemuck"] }
+bytemuck = { version = "1", features = ["derive"] }
+rayon = "1"
+faer = { version = "0.24", default-features = false, features = ["std", "sparse-linalg", "rayon", "linalg"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+log = "0.4"
+half = { version = "2", features = ["bytemuck"] }
+pollster = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "hdr"] }
+egui = { version = "0.38", default-features = false }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "wayland", "wgpu_no_default_features", "x11"] }
+egui-wgpu = { version = "0.38", default-features = false }
+wgpu = { version = "30", default-features = false, features = ["std", "vulkan", "dx12", "wgsl"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+
+[profile.dev]
+opt-level = 2
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+[profile.release]
+lto = "thin"
+strip = "symbols"

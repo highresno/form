@@ -1,0 +1,21 @@
+[package]
+name = "app_retopo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+glam.workspace = true
+rayon.workspace = true
+serde.workspace = true
+app_mesh.workspace = true
+faer.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+env_logger = "0.11"
+image.workspace = true
