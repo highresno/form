@@ -12,6 +12,7 @@ mod islands;
 mod keys;
 mod layout;
 mod panels;
+mod pick;
 mod picture;
 mod settings;
 mod shelf;

@@ -216,6 +216,11 @@ impl App {
             if mask.kind == MaskKind::Pattern {
                 (mask.pattern, mask.scale) = (PatternKind::Dots, 1.0);
             }
+            // A painted one shows what he has chosen, to begin with.
+            let within = self.project().and_then(|p| p.selection.filter(|_| mask.is_painted()));
+            if within.is_some() {
+                mask.cover = crate::pick::only_within(within);
+            }
             self.add_inside(id, "done.mask", |l, new| l.masks.push(Mask { id: new, ..mask }));
         }
         if let Some(kind) = filter {

@@ -34,6 +34,13 @@ pub const LIST: &[(&str, &str)] = &[
     ("keys.overlay", "\\"),
     ("keys.alone", "Alt + click"),
     ("keys.mask_off", "Shift + click"),
+    ("keys.pick_more", "Shift, Alt"),
+    ("keys.pick_part", "Double-click"),
+    ("keys.pick_none", "Ctrl + D"),
+    ("keys.pick_all", "Ctrl + A"),
+    ("keys.pick_turn", "Ctrl + Shift + I"),
+    ("keys.pick_mask", "Ctrl + click"),
+    ("keys.fill", "Alt, Ctrl + Backspace"),
     ("keys.mask_copy", "Alt + drag"),
     ("keys.mask_link", "Ctrl + drag"),
     ("keys.group", "Ctrl + G"),
@@ -82,6 +89,9 @@ impl App {
         }
         if hit(CTRL, Key::O) {
             self.ask_open(Want::Project);
+        }
+        if self.doc.is_some() && self.hold.is_none() {
+            self.pick_keys(ui);
         }
         if hit(CTRL, Key::I) {
             self.ask_open(Want::Model);

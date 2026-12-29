@@ -25,6 +25,7 @@ struct Line { a: vec3f, width: f32, b: vec3f, color: u32 }
 @group(0) @binding(11) var bp: texture_2d<f32>;
 @group(0) @binding(12) var solo: texture_2d<f32>;
 @group(0) @binding(13) var tangent: texture_2d<f32>;
+@group(0) @binding(14) var picked: texture_2d<f32>;
 
 struct V {
     @builtin(position) at: vec4f, @location(0) P: vec3f, @location(1) N: vec3f, @location(2) uv: vec2f,
@@ -189,6 +190,14 @@ struct F { @builtin(position) at: vec4f, @location(0) uv: vec2f }
     let c = red(channel(u32(u.show.y), f.uv, at), at);
     let is_there = textureLoad(bp, at, 0).w > .5 && u.show.y >= 0. && u.show.x > .5;
     return vec4f(select(vec3f(.094, .094, .106), c, is_there), 1.);
+}
+
+/// Where he has chosen something, for the line around it.
+@fragment fn pick(v: V) -> @location(0) vec4f { return vec4f(textureSample(picked, smooth_, v.uv).r); }
+@fragment fn pick_flat(f: F) -> @location(0) vec4f {
+    let size = vec2f(textureDimensions(bp));
+    let is_there = textureLoad(bp, vec2i(clamp(f.uv * size, vec2f(0.), size - 1.)), 0).w > .5;
+    return vec4f(select(0., textureSampleLevel(picked, smooth_, f.uv, 0.).r, is_there));
 }
 
 /// The normal as other programs want it: against the surface of the light mesh. y up.

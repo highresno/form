@@ -296,6 +296,10 @@ pub struct Stroke {
     /// The side it was painted from; the back is left alone. Zero on the flat map, where all of it is seen.
     pub side: Vec3,
     pub mirror: [bool; 3],
+    /// Held inside this area of the project.
+    pub within: Option<u64>,
+    /// No line, but all of the area.
+    pub fill: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

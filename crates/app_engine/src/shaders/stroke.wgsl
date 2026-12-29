@@ -1,5 +1,5 @@
 struct Brush { radius: f32, hardness: f32, grain: f32, seed: f32, side: vec4f, flip: vec4f, first: f32, count: f32, tip: f32, level: f32 }
-struct Put { color: vec3f, flow: f32, erase: f32, x: f32, y: f32, z: f32 }
+struct Put { color: vec3f, flow: f32, erase: f32, fill: f32, y: f32, z: f32 }
 @group(0) @binding(0) var<uniform> u: Brush;
 @group(0) @binding(1) var<storage, read> points: array<vec4f>;
 @group(0) @binding(2) var normals: texture_2d<f32>;
@@ -66,10 +66,13 @@ fn line(P: vec3f) -> f32 {
 @group(0) @binding(0) var<uniform> w: Put;
 @group(0) @binding(1) var under: texture_2d<f32>;
 @group(0) @binding(2) var stroke: texture_2d<f32>;
+@group(0) @binding(3) var within: texture_2d<f32>;
 /// Laid on what was painted before. Colours carry their own cover.
 @fragment fn put(s: Screen) -> @location(0) vec4f {
     let p = vec2i(s.at.xy);
     let b = textureLoad(under, p, 0);
-    let a = textureLoad(stroke, p, 0).r * w.flow;
+    let cover = select(textureLoad(stroke, p, 0).r, 1., w.fill > .5);
+    let area = textureLoad(within, min(p, vec2i(textureDimensions(within)) - 1), 0).r;
+    let a = cover * area * w.flow;
     return select(b * (1. - a) + vec4f(w.color * a, a), b * (1. - a), w.erase > .5);
 }

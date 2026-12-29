@@ -144,7 +144,7 @@ impl App {
             }
             let camera = if pressed(PointerButton::Middle) {
                 Some(PointerButton::Middle)
-            } else if pressed(PointerButton::Primary) && mods.alt {
+            } else if pressed(PointerButton::Primary) && mods.alt && !self.is_picking() {
                 Some(PointerButton::Primary)
             } else {
                 None
@@ -208,6 +208,11 @@ impl App {
                 self.hover = Hover::default();
             }
         }
+    }
+
+    /// Then Alt takes away from what is chosen, and does not turn the view.
+    fn is_picking(&self) -> bool {
+        self.workspace == Workspace::Paint && self.now_tool() == Tool::Pick
     }
 
     /// To the right it grows, until he lets go.
@@ -283,6 +288,7 @@ impl App {
             }
             Workspace::Bake => (look.mode, look.channel) = (Mode::Map, self.map),
             Workspace::Paint => {
+                look.picked = true;
                 (look.mode, look.channel) = self.channel.map_or((Mode::Finished, Channel::Color), |c| (Mode::Map, c));
                 if self.sees_alone() {
                     (look.mode, look.channel) = (Mode::Map, Channel::Mask);
@@ -465,6 +471,10 @@ impl App {
         }
         if let Hold::Point { at, by } = self.hold {
             dot(painter, eye.point(at + by), tokens::ACCENT);
+        }
+        if let Hold::Lasso(line) = &self.hold {
+            painter.add(Shape::closed_line(line.clone(), Stroke::new(3.0, tokens::HALO)));
+            painter.add(Shape::closed_line(line.clone(), Stroke::new(1.0, tokens::TEXT)));
         }
         self.decal_frame(ui, eye);
         if !is_over {
@@ -773,6 +783,10 @@ impl App {
             return;
         }
         ui.add_space(4.0);
+        if self.now_tool() == Tool::Pick {
+            self.pick_bar(ui);
+            return;
+        }
         self.brush_colors(ui);
         self.brush_menu(ui);
         ui.add_space(4.0);

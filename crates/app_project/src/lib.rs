@@ -1,6 +1,7 @@
 //! All that he has made: the model, how it is laid over with quads, its map, its baking and its layers. It changes
 //! through `Store` and nowhere else, so that everything can be undone.
 
+mod area;
 mod decal;
 mod file;
 mod layers;
@@ -10,6 +11,7 @@ mod recipe;
 mod shape;
 mod store;
 
+pub use area::{Area, How, Piece, Sides};
 pub use decal::Decal;
 pub use file::{FileError, open, save};
 pub use layers::*;
@@ -95,6 +97,9 @@ pub struct Project {
     pub bake: Bake,
     /// The lowest first.
     pub layers: Vec<Layer>,
+    /// Parts of the surface, by number: the one he has chosen, and those that strokes were held within.
+    pub areas: BTreeMap<u64, Arc<Area>>,
+    pub selection: Option<u64>,
     pub next_id: u64,
 }
 

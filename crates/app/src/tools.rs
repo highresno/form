@@ -27,6 +27,7 @@ pub enum Tool {
     Island,
     Brush,
     Eraser,
+    Pick,
     Decal,
 }
 
@@ -38,7 +39,7 @@ impl Tool {
             }
             Workspace::Uv => &[Self::Seam, Self::Island],
             Workspace::Bake => &[],
-            Workspace::Paint => &[Self::Brush, Self::Eraser, Self::Decal],
+            Workspace::Paint => &[Self::Brush, Self::Eraser, Self::Pick, Self::Decal],
         }
     }
 
@@ -55,6 +56,7 @@ impl Tool {
             Self::Island => "tool.island",
             Self::Brush => "tool.brush",
             Self::Eraser => "tool.eraser",
+            Self::Pick => "tool.pick",
             Self::Decal => "tool.decal",
         }
     }
@@ -72,6 +74,7 @@ impl Tool {
             Self::Island => "island",
             Self::Brush => "brush",
             Self::Eraser => "eraser",
+            Self::Pick => "select",
             Self::Decal => "decal",
         }
     }
@@ -82,7 +85,7 @@ impl Tool {
             Self::Guide => "D",
             Self::Density => "T",
             Self::Move | Self::Island => "G",
-            Self::Relax => "W",
+            Self::Relax | Self::Pick => "W",
             Self::AddLoop => "Ctrl+R",
             Self::RemoveLoop => "Shift+R",
             Self::Seam | Self::Eraser => "E",
@@ -145,6 +148,8 @@ pub enum Hold {
         stroke: Stroke,
     },
     Decal(crate::decals::Held),
+    /// The line around what he chooses, on the screen.
+    Lasso(Vec<Pos2>),
     /// The size of the brush, or how hard it is, by dragging with the right button.
     Size {
         part: Part,
@@ -383,6 +388,7 @@ impl App {
                 }
             }
             Tool::Brush | Tool::Eraser => self.press_brush(ui, eye, at),
+            Tool::Pick => self.press_pick(ui, eye, at),
             Tool::Decal => self.press_decal(eye, at),
         }
     }
@@ -472,6 +478,12 @@ impl App {
                 self.hold = Hold::Paint { spot, stroke };
                 self.last_painted = Some(to);
             }
+            Hold::Lasso(mut line) => {
+                if line.last().is_none_or(|l| l.distance(to) > 2.0) {
+                    line.push(to);
+                }
+                self.hold = Hold::Lasso(line);
+            }
             Hold::Decal(held) => {
                 if let Some(eye) = eye {
                     self.pull_decal(eye, &held, to, ui.input(|i| i.modifiers.command));
@@ -534,6 +546,10 @@ impl App {
             Hold::Point { by, .. } if by != Vec3::ZERO => self.end_step("done.move"),
             Hold::Island(held) => self.release_island(&held),
             Hold::Decal(_) => self.release_decal(),
+            Hold::Lasso(line) => {
+                let held = self.post.ctx.input(|i| i.modifiers);
+                self.end_lasso(held, &line);
+            }
             Hold::Paint { spot, stroke } => {
                 let name = match (spot.is_mask(), stroke.erase) {
                     (true, _) => "done.paint_mask",
@@ -633,6 +649,7 @@ impl App {
             points: Vec::new(),
             side,
             mirror: self.mirror,
+            within: project.selection,
             ..Stroke::default()
         };
         let start = self.last_painted.filter(|_| ui.input(|i| i.modifiers.shift)).unwrap_or(at);
@@ -644,7 +661,7 @@ impl App {
     }
 
     /// What the brush is for now. A smart mask cannot be painted, so it gets a painted one over it.
-    fn spot_to_paint(&mut self, layer: &Layer) -> Spot {
+    pub fn spot_to_paint(&mut self, layer: &Layer) -> Spot {
         if let Some(id) = self.chosen.item
             && let Some(i) = layer.masks.iter().position(|m| m.id == id && !m.is_painted())
         {

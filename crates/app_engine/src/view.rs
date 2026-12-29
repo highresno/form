@@ -93,6 +93,8 @@ pub struct Look {
     pub checker: f32,
     /// Colour where the mask that is alone hides, and how strongly.
     pub hidden: [f32; 4],
+    /// The line around what he has chosen is drawn.
+    pub picked: bool,
     /// How far lines are brought towards the eye, as part of the size of the model.
     pub lift: f32,
 }
@@ -110,6 +112,7 @@ impl Default for Look {
             behind: 0.12,
             checker: 24.0,
             hidden: [0.0; 4],
+            picked: false,
             lift: 0.002,
         }
     }
@@ -121,6 +124,8 @@ pub struct View {
     pub shown: Option<Tex>,
     many: Option<Tex>,
     depth: Option<Tex>,
+    /// Where he has chosen something, and its depth.
+    picked: Option<[Tex; 2]>,
     /// Counts new pictures, not new drawings.
     pub made: u64,
 }
@@ -132,6 +137,9 @@ pub(crate) struct Shown {
     behind: Pass,
     line_flat: Pass,
     sheet: Pass,
+    pick: Pass,
+    pick_flat: Pass,
+    ants: Pass,
     around: Tex,
     soft: Tex,
     env: [Pass; 3],
@@ -144,11 +152,13 @@ const SAMPLES: u32 = 4;
 impl Shown {
     pub fn new(gpu: &Gpu, module: &wgpu::ShaderModule) -> Self {
         use Slot::{List as L, Numbers as N, Pixels as P, Sampler as S, Smooth as T};
-        let slots = [N, L, L, S, T, T, T, T, T, P, P, P, P, T];
+        let slots = [N, L, L, S, T, T, T, T, T, P, P, P, P, T, T];
         let solid = Some((true, wgpu::CompareFunction::Less));
         let on = |vertex, corners, depth, blend| Way { vertex, corners, depth, blend, samples: SAMPLES, ..SCREEN };
         let to = [F::Rgba8Unorm];
         let lines = |depth| on("line", false, depth, Some(OVER));
+        let single = |vertex, corners, depth| Way { vertex, corners, depth, ..SCREEN };
+        let ants = gpu.module("ants", &[crate::ON_SCREEN, include_str!("shaders/ants.wgsl")].concat());
         let env = gpu.module("env", &[crate::ON_SCREEN, include_str!("shaders/env.wgsl")].concat());
         let env = ["draw", "soften", "diffuse"].map(|n| gpu.pass(&env, n, &[N, T, S], &[F::Rgba16Float], SCREEN));
         let empty = || gpu.tex(4, 2, F::Rgba16Float, 1, 1);
@@ -165,6 +175,15 @@ impl Shown {
                 &to,
                 Way { strip: true, ..on("sheet", false, Some((false, wgpu::CompareFunction::Always)), None) },
             ),
+            pick: gpu.pass(module, "pick", &slots, &[F::R8Unorm], single("mesh", true, solid)),
+            pick_flat: gpu.pass(
+                module,
+                "pick_flat",
+                &slots,
+                &[F::R8Unorm],
+                Way { strip: true, ..single("sheet", false, None) },
+            ),
+            ants: gpu.pass(&ants, "ants", &[N, P], &to, Way { blend: Some(OVER), ..SCREEN }),
             around: empty(),
             soft: empty(),
             env,
@@ -183,6 +202,7 @@ impl View {
             self.shown = Some(gpu.tex(w, h, F::Rgba8Unorm, 1, 1));
             self.many = Some(gpu.tex(w, h, F::Rgba8Unorm, 1, SAMPLES));
             self.depth = Some(gpu.tex(w, h, DEPTH, 1, SAMPLES));
+            self.picked = None;
             self.made += 1;
         }
         Some([self.shown.as_ref()?, self.many.as_ref()?, self.depth.as_ref()?])
@@ -289,6 +309,13 @@ impl Engine {
     fn draw_any(&mut self, view: &mut View, scene: &Scene, fit: Option<crate::Fit>, flat: bool) {
         let gpu = self.gpu.clone();
         let Some([shown, many, depth]) = view.fit(&gpu, scene.size) else { return };
+        let (shown, many, depth) = (shown.clone(), many.clone(), depth.clone());
+        let picked = self.areas.shown.as_ref().filter(|_| scene.look.picked).map(|(_, t)| t.clone());
+        let on_screen = picked.is_some().then(|| {
+            let [w, h] = shown.size();
+            let new = || [gpu.tex(w, h, F::R8Unorm, 1, 1), gpu.tex(w, h, DEPTH, 1, 1)];
+            view.picked.get_or_insert_with(new).clone()
+        });
         let moved = fit.unwrap_or(crate::Fit { middle: Vec3::ZERO, scale: 1.0 });
         let to_card = |l: &Line| Line { a: moved.point(l.a.into()).into(), b: moved.point(l.b.into()).into(), ..*l };
         if self.shown.lines.as_ref().is_none_or(|(key, ..)| *key != scene.lines_key) {
@@ -352,6 +379,7 @@ impl Engine {
                     Give::Picture(&maps.map_or(black, |m| &m.place).view),
                     Give::Picture(&solo.view),
                     Give::Picture(&tangent.view),
+                    Give::Picture(&picked.as_ref().unwrap_or(black).view),
                 ],
             )
         };
@@ -406,6 +434,27 @@ impl Engine {
                 color_attachments: &[Some(to)],
                 ..Default::default()
             }));
+        }
+        if let Some([on, deep]) = &on_screen {
+            {
+                let depth = (!flat).then_some((&deep.view, true));
+                let mut p = target(&mut e, &[&on.view], Some(wgpu::Color::TRANSPARENT), depth);
+                if flat {
+                    p.set_pipeline(&s.pick_flat.pipeline);
+                    p.set_bind_group(0, &give(&s.pick_flat, &n, still), &[]);
+                    p.draw(0..4, 0..1);
+                } else if let Some(skin) = &self.skin {
+                    p.set_pipeline(&s.pick.pipeline);
+                    p.set_bind_group(0, &give(&s.pick, &n, still), &[]);
+                    p.set_vertex_buffer(0, skin.corners.slice(..));
+                    p.draw(0..skin.count, 0..1);
+                }
+            }
+            let group = gpu.give(&s.ants, &[Give::Numbers(&[scene.points, 0.0, 0.0, 0.0]), Give::Picture(&on.view)]);
+            let mut p = target(&mut e, &[&shown.view], None, None);
+            p.set_pipeline(&s.ants.pipeline);
+            p.set_bind_group(0, &group, &[]);
+            p.draw(0..3, 0..1);
         }
         gpu.end(e);
     }

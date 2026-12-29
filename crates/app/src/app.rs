@@ -143,6 +143,8 @@ pub struct App {
     pub mask_drag: Option<Spot>,
     /// A mask or filter on its way to another place: its layer, its list and its number.
     pub item_drag: Option<(u64, crate::panels::List, u64)>,
+    /// When and where he last chose something on the model.
+    pub last_pick: Option<(f64, egui::Pos2)>,
     /// A mask he took a copy of: where it lies, and what it was.
     pub copied_mask: Option<(Spot, app_project::Mask)>,
     /// The layers that show what is in them.
@@ -239,6 +241,7 @@ impl App {
             mask_drag: None,
             item_drag: None,
             copied_mask: None,
+            last_pick: None,
             open_layers: Default::default(),
             shelf: crate::shelf::Pictures::new(&cc.egui_ctx),
             thumbs: Default::default(),

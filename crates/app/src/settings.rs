@@ -25,6 +25,9 @@ pub struct Settings {
     pub finer: f32,
     pub smooth: f32,
     pub whole_seam: bool,
+    /// What a press with the selection takes, and how sharp an edge it stops at, in degrees.
+    pub pick_by: crate::pick::PickBy,
+    pub pick_sharp: f32,
     pub light: String,
     pub light_turn: f32,
     pub light_strength: f32,
@@ -51,6 +54,8 @@ impl Default for Settings {
             finer: 1.6,
             smooth: 0.6,
             whole_seam: true,
+            pick_by: Default::default(),
+            pick_sharp: 30.0,
             light: "studio".into(),
             light_turn: 0.0,
             light_strength: 1.0,

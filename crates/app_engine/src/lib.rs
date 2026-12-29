@@ -1,6 +1,7 @@
 //! What runs on the graphics card: baking, the layers with their masks and filters, the brush, and the picture of it
 //! all. In here the model is two units large with its middle in zero; `Fit` goes between.
 
+mod area;
 mod bake;
 mod gpu;
 mod library;
@@ -69,6 +70,8 @@ struct Ground {
     nodes: wgpu::Buffer,
     triangles: wgpu::Buffer,
     count: u32,
+    /// Which triangle of the model each of them is.
+    order: Vec<u32>,
     /// Lowest and highest.
     z: [f32; 2],
 }
@@ -103,6 +106,7 @@ struct Passes {
     fill: Pass,
     fill_one: Pass,
     cover: Pass,
+    area: Pass,
     put_color: Pass,
     put_mask: Pass,
     content: Pass,
@@ -132,6 +136,7 @@ pub struct Engine {
     baking: Option<bake::Baking>,
     painted: HashMap<Spot, paint::Painted>,
     live: Option<paint::Live>,
+    areas: area::Areas,
     stack: stack::Stack,
     shown: view::Shown,
     pub library: Library,
@@ -177,8 +182,19 @@ impl Engine {
         let stroke = include_str!("shaders/stroke.wgsl");
         let (cover_code, put_code) = stroke.split_at(stroke.find("@group(0) @binding(0) var<uniform> w").unwrap_or(0));
         let cover = with("cover", &[NOISE, ON_SCREEN, cover_code]);
-        let brush = "struct Put { color: vec3f, flow: f32, erase: f32, x: f32, y: f32, z: f32 }\n";
+        let brush = "struct Put { color: vec3f, flow: f32, erase: f32, fill: f32, y: f32, z: f32 }\n";
         let put = with("put", &[ON_SCREEN, brush, put_code]);
+        // The rays that bake find the way for areas too.
+        let bake_code = include_str!("shaders/bake.wgsl");
+        let cut = |from: &str, to: &str| {
+            let start = bake_code.find(from).unwrap_or(0);
+            let end = bake_code[start..].find(to).map_or(bake_code.len(), |i| start + i);
+            &bake_code[start..end]
+        };
+        let trees = "@group(0) @binding(1) var<storage, read> nodes: array<Node>;\n\
+            @group(0) @binding(2) var<storage, read> tris: array<Tri>;\n";
+        let rays = [cut("struct Node", "struct Settings"), trees, cut("struct Hit", "fn unpack")];
+        let area = with("area", &[ON_SCREEN, &rays.concat(), include_str!("shaders/area.wgsl")]);
         let layer = with("layer", &[NOISE, ON_SCREEN, include_str!("shaders/layer.wgsl")]);
         let filter = with("filter", &[NOISE, ON_SCREEN, include_str!("shaders/filter.wgsl")]);
         let view_code = include_str!("shaders/view.wgsl");
@@ -190,7 +206,7 @@ impl Engine {
         let steps = [N, P, P, P, W];
         let layers = [N, P, P, P, P, P, P, P, P, P, P, T, T, T, S, N];
         let filters = [N, P, P, P, P, P];
-        let to_tangent = [N, X, X, X, X, X, X, X, P, P, X, X, X, X];
+        let to_tangent = [N, X, X, X, X, X, X, X, P, P, X, X, X, X, X];
         let smaller = [F::Rgba8Unorm, F::Rgb10a2Unorm, F::Rgba16Float]
             .map(|f| (f, gpu.pass(&small, "smaller", &[X, X, X, S, T], &[f], SCREEN)));
         let p = Passes {
@@ -208,8 +224,9 @@ impl Engine {
                 &[F::R8Unorm],
                 Way { blend: Some(gpu::MAX), ..SCREEN },
             ),
-            put_color: gpu.pass(&put, "put", &[N, P, P], &[F::Rgba8Unorm], SCREEN),
-            put_mask: gpu.pass(&put, "put", &[N, P, P], &[F::R8Unorm], SCREEN),
+            area: gpu.pass(&area, "area", &[N, L, L, L, P, P, P, P], &[F::R8Unorm], SCREEN),
+            put_color: gpu.pass(&put, "put", &[N, P, P, P], &[F::Rgba8Unorm], SCREEN),
+            put_mask: gpu.pass(&put, "put", &[N, P, P, P], &[F::R8Unorm], SCREEN),
             content: gpu.pass(&layer, "content", &layers, &CONTENT, SCREEN),
             mask_one: gpu.pass(&layer, "mask_one", &layers, &[MASK], SCREEN),
             mask_paint: gpu.pass(&layer, "mask_paint", &layers, &[MASK], SCREEN),
@@ -252,6 +269,7 @@ impl Engine {
             baking: None,
             painted: HashMap::new(),
             live: None,
+            areas: Default::default(),
             stack: stack::Stack::default(),
             shown,
             library: Library::default(),
@@ -301,10 +319,12 @@ impl Engine {
             nodes: self.gpu.list(&nodes),
             triangles: self.gpu.list(&triangles),
             count: triangles.len() as u32,
+            order: tree.order.clone(),
             z: [low, high],
         }));
         (self.skin, self.maps, self.baking, self.live) = (None, None, None, None);
         self.painted.clear();
+        self.areas = Default::default();
         self.stack = stack::Stack::default();
     }
 
@@ -365,6 +385,7 @@ impl Engine {
 
     fn forget_painted(&mut self) {
         self.painted.clear();
+        self.areas = Default::default();
         self.live = None;
         self.stack.forget();
     }
@@ -376,6 +397,9 @@ impl Engine {
         }
         let is_painting = self.bring_strokes(project, live);
         self.compose(&project.layers, solo);
+        if self.bring_selection(project) {
+            self.stack.made += 1;
+        }
         is_painting
     }
 
@@ -420,7 +444,7 @@ impl Engine {
         let mut numbers = [0.0; 36];
         numbers[20] = f32::from(u8::from(finished));
         let mut e = self.gpu.begin();
-        let mut what: Vec<gpu::Give> = (0..14).map(|_| gpu::Give::Nothing).collect();
+        let mut what: Vec<gpu::Give> = (0..15).map(|_| gpu::Give::Nothing).collect();
         what[0] = gpu::Give::Numbers(&numbers);
         what[8] = gpu::Give::Picture(&normal.view);
         what[9] = gpu::Give::Picture(&maps.normal.view);

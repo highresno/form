@@ -15,6 +15,7 @@ pub struct Loaded {
     pub model: Model,
     pub tree: Arc<Bvh>,
     pub pieces: Vec<Arc<Piece>>,
+    pub sides: app_project::Sides,
 }
 
 /// What the quads became, with what the window needs to draw and to point at them.
@@ -96,7 +97,8 @@ pub fn load(source: Source) -> Loaded {
     let s = &model.source;
     let tree = Arc::new(Bvh::new(&s.points, &s.triangles));
     let pieces = (0..s.parts.len()).into_par_iter().map(|i| Arc::new(Piece::new(s, i))).collect();
-    Loaded { model, tree, pieces }
+    let sides = app_project::Sides::of(s);
+    Loaded { model, tree, pieces, sides }
 }
 
 pub fn is_project(path: &Path) -> bool {

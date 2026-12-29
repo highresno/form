@@ -117,7 +117,9 @@ impl App {
         let r = ui.interact(rect, ui.scope_id().with(("mask", spot)), Sense::click_and_drag());
         if r.clicked() {
             let held = ui.input(|i| i.modifiers);
-            if held.shift {
+            if held.command {
+                self.pick_mask(layer, spot, held);
+            } else if held.shift {
                 self.switch(spot, is_on);
             } else {
                 let again = self.chosen.mask == Some(spot) && self.is_alone;
@@ -165,7 +167,7 @@ impl App {
         if is_painted(layer, spot) {
             for (code, black) in [("cover.white", false), ("cover.black", true)] {
                 if menu_row(ui, Some("fill"), label(code), "", false, true) {
-                    self.edit_cover(code, spot, |c| c.fill(black));
+                    self.fill_mask(spot, black);
                 }
             }
             let is_changed = layer.cover(spot).is_some_and(|c| *c != layer.fresh(spot));
@@ -349,7 +351,7 @@ impl App {
                 let place = rect.shrink(5.0);
                 ui.painter().rect(place, tokens::RADIUS_SMALL, fill, Stroke::new(1.0, edge), StrokeKind::Inside);
                 if app_ui_kit::tip(r, label(code)).clicked() {
-                    self.edit_cover(code, spot, |c| c.fill(black));
+                    self.fill_mask(spot, black);
                 }
             }
             let is_changed = *cover != layer.fresh(spot);

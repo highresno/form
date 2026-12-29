@@ -456,6 +456,32 @@ impl Engine {
         to
     }
 
+    /// A mask that is in no layer. `painted`: its strokes, if it is made of them.
+    pub(crate) fn mask_picture(&mut self, m: &Mask, painted: Option<Tex>) -> Option<Tex> {
+        let n = self.maps.as_ref()?.size;
+        let blank = self.black_three();
+        let work = Work { numbers: self.numbers(&Layer::default(), None, false), under: &blank, pictures: None };
+        let mut e = self.gpu.begin();
+        let out = if !m.is_painted() {
+            self.made_from_maps(&mut e, m, &work, n)
+        } else {
+            let first = painted.unwrap_or_else(|| if m.cover.black { self.black.clone() } else { self.white.clone() });
+            if first.texture.format() == wgpu::TextureFormat::R8Unorm {
+                Some(self.edged(&mut e, first, &m.cover, m.is_inverted(), 1.0, true, n))
+            } else if first.texture.width() == 1 {
+                let first = self.wide(&mut e, &first, n);
+                Some(self.edged(&mut e, first, &m.cover, m.is_inverted(), 1.0, true, n))
+            } else {
+                let own = self.spare(n, CONTENT[0]);
+                self.gpu.copy(&mut e, &first, &own);
+                let own = self.edged(&mut e, own, &m.cover, m.is_inverted(), 0.0, false, n);
+                Some(self.laid(&mut e, &self.white.clone(), &own, OVER, &work, n))
+            }
+        };
+        self.gpu.end(e);
+        out
+    }
+
     /// What is painted in the list, with its own cover. None: nothing is.
     fn hand_made(&mut self, e: &mut wgpu::CommandEncoder, m: &Mask, n: u32) -> Option<Tex> {
         let painted = self.painted_on(Spot::Mask(m.id))?.clone();

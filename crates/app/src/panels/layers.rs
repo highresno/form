@@ -96,7 +96,12 @@ impl App {
         let is_group = self.project().is_some_and(|p| over.and_then(|id| p.layer(id)).is_some_and(Layer::is_group));
         let place = if is_group { Where::Into } else { Where::Over };
         let mut id = None;
-        self.edit(name, |p| id = p.add_layers_at(layers, over.map(|o| (o, place))));
+        self.edit(name, |p| {
+            let old: Vec<u64> = p.layers.iter().map(|l| l.id).collect();
+            id = p.add_layers_at(layers, over.map(|o| (o, place)));
+            let new: Vec<u64> = p.layers.iter().map(|l| l.id).filter(|l| !old.contains(l)).collect();
+            Self::hold_within(p, &new);
+        });
         self.choose_layer(id.or(over));
     }
 

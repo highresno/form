@@ -211,3 +211,61 @@ fn groups_and_clipping_hold_layers_back() {
     b.project.layer_mut(over).unwrap().clip = false;
     assert!(b.red() > 0.98);
 }
+
+#[test]
+fn an_area_holds_strokes_inside_and_can_be_a_mask() {
+    let Some(mut b) = bench() else { return };
+    let source = b.model.source.clone();
+    let first = &source.parts[0];
+    let part = Piece::Surface(vec![[first.first, first.count]]);
+    let fill = |b: &mut Bench, area: Area| {
+        b.project.select(Some(area));
+        let within = b.project.selection;
+        *b.master() = Cover::default();
+        b.master().fill(true);
+        b.master().strokes.push(Arc::new(Stroke::fill([1.0; 3], within)));
+        b.red()
+    };
+    assert!(fill(&mut b, Area::of(Piece::All)) > 0.98, "all of it");
+    let one = fill(&mut b, Area::of(part.clone()));
+    assert!(one > 0.1 && one < 0.98, "one part: {one}");
+    let turned = Area { steps: vec![Some((How::Add, part.clone())), None] };
+    let rest = fill(&mut b, turned);
+    assert!((one + rest - 1.0).abs() < 0.03, "all but it: {one} {rest}");
+    let none = Area { steps: vec![Some((How::Add, part.clone())), Some((How::Take, part.clone()))] };
+    assert!(fill(&mut b, none) < 0.02);
+    let faces = (first.first..first.first + first.count).map(|t| source.corners(t as usize)).collect();
+    let same = fill(&mut b, Area::of(Piece::Faces(faces)));
+    assert!((same - one).abs() < 0.03, "the same as loose triangles: {same} {one}");
+
+    // Drawn around the left half, seen from the front.
+    let size = b.model.size;
+    let clip = glam::Mat4::orthographic_rh(-size, size, -size, size, 0.0, size * 4.0)
+        * glam::Mat4::look_to_rh(b.model.middle - glam::Vec3::Y * size * 2.0, glam::Vec3::Y, glam::Vec3::Z);
+    let square = |x: f32| [[-x, -1.0], [x, -1.0], [x, 1.0], [-x, 1.0]].map(glam::Vec2::from).to_vec();
+    let lasso = |x| Area::of(Piece::Lasso { clip, eye: glam::Vec3::NEG_Y.extend(0.0), line: square(x) });
+    let front = fill(&mut b, lasso(1.0));
+    let some = fill(&mut b, lasso(0.05));
+    assert!(front > 0.2 && front < 0.75, "what is seen from the front: {front}");
+    assert!(some > 0.0 && some < front * 0.8, "{some} {front}");
+
+    // Painted inside it, and the mask as an area again.
+    b.project.select(Some(Area::of(part)));
+    let within = b.project.selection;
+    *b.master() = Cover::default();
+    b.master().fill(true);
+    let mut wide = (*b.stroke(1.0, 3.0)).clone();
+    wide.within = within;
+    b.master().strokes.push(Arc::new(wide));
+    assert!((b.red() - one).abs() < 0.03, "a large brush stays inside");
+    for kind in [MaskKind::Painted, MaskKind::Noise] {
+        let cover = if kind == MaskKind::Painted { b.master().clone() } else { Cover::default() };
+        let mask = Mask { kind, cover, ..Mask::default() };
+        let again = fill(&mut b, Area::of(Piece::Mask(Box::new(mask.clone()))));
+        *b.master() = Cover::default();
+        b.project.layers[0].masks = vec![Mask { id: 900, ..mask }];
+        let direct = b.red();
+        assert!((again - direct).abs() < 0.03, "{kind:?} {again} {direct}");
+        b.project.layers[0].masks.clear();
+    }
+}

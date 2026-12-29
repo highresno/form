@@ -12,11 +12,20 @@ const AT_ONCE: usize = 32;
 
 /// The strokes on one spot, as far as they have come.
 pub struct Painted {
-    tex: Tex,
+    pub(crate) tex: Tex,
     done: Vec<Arc<Stroke>>,
     base: Base,
     /// Counts up, so that the layers know when to look again.
     pub version: u64,
+}
+
+impl Painted {
+    /// All of it is there, and nothing else.
+    pub fn is_of(&self, c: &Cover) -> bool {
+        self.base == c.base()
+            && self.done.len() == c.strokes.len()
+            && self.done.iter().zip(&c.strokes).all(|(a, b)| a == b)
+    }
 }
 
 /// The stroke he is making now, over what the layer had.
@@ -174,17 +183,23 @@ impl Engine {
         self.gpu.end(e);
     }
 
-    fn put(&self, under: &Tex, cover: &Tex, to: &Tex, stroke: &Stroke) {
+    fn put(&self, under: &Tex, cover: &Tex, to: &Tex, stroke: &Stroke, area: Option<&Tex>) {
         let is_mask = to.texture.format() == F::R8Unorm;
         let [r, g, b] = stroke.color;
-        let numbers = [r, g, b, stroke.flow, f32::from(u8::from(stroke.erase)), 0.0, 0.0, 0.0];
+        let numbers =
+            [r, g, b, stroke.flow, f32::from(u8::from(stroke.erase)), f32::from(u8::from(stroke.fill)), 0.0, 0.0];
         let pass = if is_mask { &self.p.put_mask } else { &self.p.put_color };
         let mut e = self.gpu.begin();
         self.gpu.run(
             &mut e,
             pass,
             &[&to.view],
-            &[Give::Numbers(&numbers), Give::Picture(&under.view), Give::Picture(&cover.view)],
+            &[
+                Give::Numbers(&numbers),
+                Give::Picture(&under.view),
+                Give::Picture(&cover.view),
+                Give::Picture(&area.unwrap_or(&self.white).view),
+            ],
         );
         self.gpu.end(e);
     }
@@ -218,15 +233,21 @@ impl Engine {
                     break;
                 }
                 // The one he just made is already there.
-                let ready = self.live.take_if(|l| l.spot == spot && l.points == stroke.points.len());
+                let ready = self.live.take_if(|l| l.spot == spot && l.points == stroke.points.len() && !stroke.fill);
                 p.tex = if let Some(live) = ready {
                     live.shown
                 } else {
-                    let cover = self.gpu.square(n, F::R8Unorm);
-                    let tip = self.tip(stroke);
-                    self.cover(&cover, stroke, tip.as_deref(), 0, true);
+                    let area = self.area(project, stroke.within);
+                    let cover = if stroke.fill {
+                        self.white.clone()
+                    } else {
+                        let cover = self.gpu.square(n, F::R8Unorm);
+                        let tip = self.tip(stroke);
+                        self.cover(&cover, stroke, tip.as_deref(), 0, true);
+                        cover
+                    };
                     let next = self.gpu.square(n, p.tex.texture.format());
-                    self.put(&p.tex, &cover, &next, stroke);
+                    self.put(&p.tex, &cover, &next, stroke, area.as_ref());
                     next
                 };
                 p.done.push(stroke.clone());
@@ -261,6 +282,7 @@ impl Engine {
             let tip = self.tip(stroke);
             self.cover(&live.cover, stroke, tip.as_deref(), live.points, live.points == 0);
             live.points = stroke.points.len();
+            let area = self.area(project, stroke.within);
             let blank;
             let under = match self.painted.get(&spot) {
                 Some(p) => &p.tex,
@@ -269,7 +291,7 @@ impl Engine {
                     &blank
                 }
             };
-            self.put(under, &live.cover, &live.shown, stroke);
+            self.put(under, &live.cover, &live.shown, stroke, area.as_ref());
             self.stack.version += 1;
             live.version = self.stack.version;
         }

@@ -163,6 +163,9 @@ impl App {
             self.clip(project, layer.id);
         }
         separator(ui);
+        if menu_row(ui, Some("select"), label("pick.to_mask"), "", false, self.has_selection()) {
+            self.mask_from_pick();
+        }
         self.paste_rows(ui, layer, Spot::Master(layer.id));
     }
 
