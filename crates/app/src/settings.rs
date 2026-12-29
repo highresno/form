@@ -56,10 +56,7 @@ impl Default for Settings {
 const RECENT: usize = 8;
 
 fn file() -> Option<PathBuf> {
-    let dir = |name: &str| std::env::var_os(name).map(PathBuf::from);
-    let dir =
-        if cfg!(windows) { dir("APPDATA") } else { dir("XDG_CONFIG_HOME").or(Some(dir("HOME")?.join(".config"))) };
-    Some(dir?.join("Form").join("settings.json"))
+    Some(crate::home::folder()?.join(crate::home::SETTINGS))
 }
 
 impl Settings {

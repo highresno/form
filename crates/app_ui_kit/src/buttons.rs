@@ -127,3 +127,34 @@ pub fn tab(ui: &mut Ui, words: &str, on: bool, dot: bool, hint: &str) -> Respons
     }
     tip(r, hint)
 }
+
+/// The round one, with a dot when something waits, and a ring that fills while something is done.
+pub fn round(ui: &mut Ui, name: &str, words: &str, on: bool, dot: bool, part: Option<f32>) -> Response {
+    let (rect, r) = ui.allocate_exact_size(vec2(tokens::CONTROL, tokens::CONTROL), Sense::click());
+    let (fill, edge, ink) = look(&r, on, true, false);
+    let (mid, radius) = (rect.center(), tokens::CONTROL / 2.0 - 1.0);
+    ui.painter().circle(mid, radius, fill, Stroke::new(1.0, edge));
+    icon(ui.painter(), name, mid, tokens::ICON, ink);
+    if let Some(part) = part {
+        let n = (48.0 * part.clamp(0.02, 1.0)) as usize;
+        let at = |i: usize| mid + egui::Vec2::angled((i as f32 / 48.0 - 0.25) * std::f32::consts::TAU) * radius;
+        ui.painter().add(egui::Shape::line((0..=n).map(at).collect(), Stroke::new(2.0, tokens::ACCENT)));
+    } else if dot {
+        ui.painter().circle(mid + vec2(9.0, -9.0), 4.0, tokens::ACCENT, Stroke::new(1.5, tokens::BG));
+    }
+    tip(r, words)
+}
+
+/// As wide as there is room for. Strong: what he most likely wants.
+pub fn wide_button(ui: &mut Ui, words: &str, strong: bool) -> Response {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), tokens::CONTROL), Sense::click());
+    let (mut fill, mut edge, mut ink) = look(&r, false, true, false);
+    if strong {
+        let light = if r.hovered() { 0.88 } else { 1.0 };
+        fill = tokens::mix(tokens::ACCENT, light, tokens::TEXT);
+        (edge, ink) = (fill, tokens::ON_ACCENT);
+    }
+    ui.painter().rect(rect, tokens::RADIUS, fill, Stroke::new(1.0, edge), StrokeKind::Inside);
+    text(ui.painter(), rect.center(), Align2::CENTER_CENTER, words, Type::Strong, ink, rect.width() - 16.0);
+    r
+}

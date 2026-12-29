@@ -45,6 +45,15 @@ fn more(code: &str, library: Option<&str>, engine: &Engine, model: &Model, tree:
         l.strokes.push(Arc::new(stroke));
         return Some(vec![Layer::default(), l]);
     }
+    if let Some(name) = code.strip_prefix("decal:") {
+        let (e, decal) = engine.library.decals.iter().find(|(e, _)| e.path.contains(name)).unwrap();
+        let from = model.middle - Vec3::Y * model.size;
+        let hit = tree.ray(from, Vec3::Y, f32::INFINITY).unwrap();
+        let at = from + Vec3::Y * hit.distance;
+        let size = std::env::var("SIZE").ok().and_then(|s| s.parse().ok()).unwrap_or(0.4f32) * model.size;
+        let l = Layer::decal(&e.name, Decal { at, size, long: 2.0, ..decal.clone() });
+        return Some(vec![Layer::default(), l]);
+    }
     if code.starts_with("materials/") {
         let picture = Some(code.to_owned());
         return Some(vec![Layer { color: [1.0; 3], picture, channels: [true; 4], ..Layer::default() }]);

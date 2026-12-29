@@ -28,6 +28,8 @@ impl App {
                 self.undo(false);
             }
         }
+        let mut right = lay(ui, rect.shrink2(vec2(6.0, 0.0)), egui::Layout::right_to_left(center));
+        self.update_button(&mut right);
         if self.doc.is_none() {
             return;
         }
@@ -52,7 +54,6 @@ impl App {
                 self.go_to(w);
             }
         }
-        let mut right = lay(ui, rect.shrink2(vec2(6.0, 0.0)), egui::Layout::right_to_left(center));
         let r = button(&mut right, Some("export"), label("action.export"), true);
         menu_under(&r, true, |ui| self.export_menu(ui));
         let r = icon_button(&mut right, "settings", label("action.keys"), false, true);

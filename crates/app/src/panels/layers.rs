@@ -150,7 +150,15 @@ impl App {
     fn layer_pictures(&mut self, ui: &mut Ui, layer: &Layer, what: Rect, mask: Rect) {
         let edge = Stroke::new(1.0, tokens::SWATCH_EDGE);
         let faded = if layer.on { 1.0 } else { tokens::DISABLED };
+        let sticker = layer.decal.as_ref().and_then(|d| self.decal_picture(ui.ctx(), &d.picture));
         match layer.kind {
+            LayerKind::Fill if sticker.is_some() => {
+                let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                if let Some(t) = sticker {
+                    ui.painter().image(t.id(), what, whole, Color32::WHITE.gamma_multiply(faded));
+                }
+                ui.painter().rect_stroke(what, tokens::RADIUS_SMALL, edge, StrokeKind::Inside);
+            }
             LayerKind::Fill => {
                 let color = tokens::color(layer.color).gamma_multiply(faded);
                 ui.painter().rect(what, tokens::RADIUS_SMALL, color, edge, StrokeKind::Inside);
@@ -161,7 +169,10 @@ impl App {
                 icon(ui.painter(), name, what.center(), tokens::ICON_SMALL, tokens::TEXT_MUTED);
             }
         }
-        let has_mask = !layer.masks.is_empty() || layer.has_painted_mask() || layer.kind == LayerKind::Paint;
+        let has_mask = layer.decal.is_some()
+            || !layer.masks.is_empty()
+            || layer.has_painted_mask()
+            || layer.kind == LayerKind::Paint;
         let thumb = self.thumbs.of(&self.engine, &self.render, layer.id).filter(|_| has_mask);
         if let Some(id) = thumb {
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));

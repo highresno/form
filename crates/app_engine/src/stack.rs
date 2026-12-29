@@ -40,7 +40,7 @@ fn yes(b: bool) -> f32 {
 
 /// Everything a pass over one layer is given.
 struct Work<'a> {
-    numbers: [f32; 52],
+    numbers: [f32; 64],
     under: &'a Three,
     pictures: Option<Arc<Pictures>>,
 }
@@ -102,7 +102,7 @@ impl Engine {
         (picture.size()[0] as f32 * tiles * 0.5 * pixel).max(1.0).log2()
     }
 
-    fn numbers(&self, l: &Layer, pictures: Option<&Pictures>, first: bool) -> [f32; 52] {
+    fn numbers(&self, l: &Layer, pictures: Option<&Pictures>, first: bool) -> [f32; 64] {
         let maps_pixel = self.maps.as_ref().map_or(1.0, |m| m.pixel);
         let z = self.ground.as_ref().map_or([-1.0, 1.0], |g| g.z);
         let p = &l.pattern;
@@ -110,7 +110,7 @@ impl Engine {
         let level = pictures.map_or(0.0, |p| self.level(&p.color, tiles));
         // A height of one is a hundredth of the model. A tile is a `tiles` part of it.
         let relief = pictures.map_or(0.0, |p| p.depth * 100.0 / tiles);
-        let mut n = [0.0; 52];
+        let mut n = [0.0; 64];
         n[..3].copy_from_slice(&l.color);
         n[3] = l.kind.number() as f32;
         n[4..8].copy_from_slice(&[l.roughness, l.metallic, l.height, l.opacity]);
@@ -127,6 +127,19 @@ impl Engine {
             }
         }
         n[36..40].copy_from_slice(&[tiles, level, yes(pictures.is_some()), relief]);
+        if let (Some(d), Some(ground)) = (&l.decal, &self.ground) {
+            let ([right, up, _], sides, at) = (d.axes(), d.sides() * ground.fit.scale, ground.fit.point(d.at));
+            let times = d.times();
+            let (level, relief) = pictures.map_or((0.0, 0.0), |p| {
+                let pixels = p.color.size()[0] as f32 * times.x / sides.x;
+                ((pixels * maps_pixel).max(1.0).log2(), p.depth * sides.x / times.x * 50.0)
+            });
+            n[36..40].copy_from_slice(&[0.0, level, yes(pictures.is_some()), relief]);
+            n[48..52].copy_from_slice(&[at.x, at.y, at.z, d.depth() * ground.fit.scale]);
+            n[52..56].copy_from_slice(&[right.x, right.y, right.z, sides.x / 2.0]);
+            n[56..60].copy_from_slice(&[up.x, up.y, up.z, sides.y / 2.0]);
+            n[60..64].copy_from_slice(&[times.x, times.y, yes(d.repeats[0]), yes(d.repeats[1])]);
+        }
         n[40..44].copy_from_slice(&[l.blend.number() as f32, yes(first), z[0], z[1]]);
         n[44..46].copy_from_slice(&[yes(l.mask_invert), maps_pixel]);
         n
@@ -316,8 +329,12 @@ impl Engine {
             if !l.on && !is_solo {
                 continue;
             }
-            let pictures =
-                l.picture.as_deref().and_then(|p| self.library.pictures(&self.gpu, &self.p.smaller, &self.smooth, p));
+            let pictures = l
+                .decal
+                .as_ref()
+                .map(|d| &d.picture)
+                .or(l.picture.as_ref())
+                .and_then(|p| self.library.pictures(&self.gpu, &self.p.smaller, &self.smooth, p));
             let numbers = self.numbers(l, pictures.as_deref(), false);
             let under = now_three.clone();
             let work = Work { numbers, under: &under, pictures };

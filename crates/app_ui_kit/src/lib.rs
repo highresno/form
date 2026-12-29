@@ -8,7 +8,7 @@ mod rows;
 pub mod tokens;
 mod values;
 
-pub use buttons::{button, chip, icon_button, icon_button_at, segmented, tab, tool_button};
+pub use buttons::{button, chip, icon_button, icon_button_at, round, segmented, tab, tool_button, wide_button};
 pub use icons::{exists, icon};
 pub use menu::{Pick, dropdown, menu_heading, menu_row, menu_under, separator};
 pub use picker::{color_field, swatch};

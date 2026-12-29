@@ -2,7 +2,7 @@
 
 use crate::app::App;
 use app_labels::{label, of};
-use app_project::{Layer, Preset, shelf};
+use app_project::{Decal, Layer, Preset, shelf};
 use app_ui_kit::tokens::{self, Type};
 use app_ui_kit::{menu_under, segmented, text};
 use egui::{
@@ -25,6 +25,7 @@ pub enum Tab {
     Wear,
     Filters,
     Pictures,
+    Decals,
 }
 
 type Made = (String, Option<ColorImage>);
@@ -43,7 +44,24 @@ pub struct Pictures {
 /// The small picture of a material, or the whole one when there is none.
 fn small_picture(dir: &std::path::Path) -> std::path::PathBuf {
     let small = dir.join("thumb.jpg");
-    if small.exists() { small } else { dir.join("color.jpg") }
+    if small.exists() {
+        return small;
+    }
+    let whole = dir.join("color.jpg");
+    if whole.exists() { whole } else { dir.join("color.png") }
+}
+
+/// Square, with what is not square in the middle of it.
+fn fitted(p: &image::DynamicImage) -> image::RgbImage {
+    if p.width() == p.height() && !p.color().has_alpha() {
+        return p.thumbnail_exact(CELL, CELL).to_rgb8();
+    }
+    let small = p.thumbnail(CELL, CELL).to_rgba8();
+    let [r, g, b, _] = tokens::SURFACE_SUNK.to_array();
+    let mut out = image::RgbaImage::from_pixel(CELL, CELL, image::Rgba([r, g, b, 255]));
+    let at = [small.width(), small.height()].map(|n| i64::from((CELL - n.min(CELL)) / 2));
+    image::imageops::overlay(&mut out, &small, at[0], at[1]);
+    image::DynamicImage::ImageRgba8(out).to_rgb8()
 }
 
 fn read(bytes: &[u8]) -> Option<ColorImage> {
@@ -85,13 +103,18 @@ impl Pictures {
         self.own.insert(name.to_owned(), None);
         let (to, name, ctx) = (self.to.clone(), name.to_owned(), ctx.clone());
         std::thread::spawn(move || {
-            let small = file.and_then(|f| image::open(f).ok()).map(|p| p.thumbnail_exact(CELL, CELL).to_rgb8());
+            let small = file.and_then(|f| image::open(f).ok()).map(|p| fitted(&p));
             let small = small.map(|p| ColorImage::from_rgb([CELL as usize; 2], &p));
             if to.send((name, small)).is_ok() {
                 ctx.request_repaint();
             }
         });
         None
+    }
+
+    /// More may have come: what could not be read is tried again.
+    pub fn look_again(&mut self) {
+        self.own.retain(|_, t| t.is_some());
     }
 
     fn on_sheet(&self, code: &str) -> Option<(egui::TextureId, Rect)> {
@@ -117,6 +140,7 @@ enum Does {
     Look(Vec<Layer>),
     Layers(Vec<Layer>),
     Filters(Vec<app_project::Filter>),
+    Decal(Decal),
 }
 
 impl App {
@@ -132,13 +156,17 @@ impl App {
         if !self.engine.library.materials.is_empty() {
             all.push((Tab::Pictures, label("shelf.pictures")));
         }
+        if !self.engine.library.decals.is_empty() {
+            all.push((Tab::Decals, label("shelf.decals")));
+        }
         let mut own = ui.new_child(egui::UiBuilder::new().max_rect(bar));
         if let Some(tab) = segmented(&mut own, &all, self.shelf.tab) {
             self.shelf.tab = tab;
         }
+        self.coming(ui, bar);
         let rest = Rect::from_min_max(pos2(whole.min.x, bar.max.y + 6.0), whole.max);
         let mut own = ui.new_child(egui::UiBuilder::new().max_rect(rest));
-        let mut chosen = None;
+        let (mut chosen, mut put) = (None, None);
         let cards = self.cards(ui.ctx());
         ScrollArea::vertical().id_salt(("shelf", self.shelf.tab as u8)).auto_shrink([false, false]).show(
             &mut own,
@@ -152,8 +180,29 @@ impl App {
                     }
                     for (i, card) in row.iter().enumerate() {
                         let rect = Rect::from_min_size(place.min + vec2(8.0 + i as f32 * (w + 6.0), 0.0), vec2(w, h));
-                        if draw(ui, rect, card) {
+                        let r = draw(ui, rect, card);
+                        if let Does::Decal(decal) = &card.does {
+                            let at = ui.input(|i| i.pointer.latest_pos());
+                            if r.dragged()
+                                && let (Some((id, uv)), Some(at)) = (card.picture, at)
+                            {
+                                let size = Vec2::splat(rect.width() * 0.8);
+                                let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("carried"));
+                                let tint = Color32::WHITE.gamma_multiply(0.8);
+                                ui.ctx().layer_painter(layer).image(id, Rect::from_center_size(at, size), uv, tint);
+                            }
+                            let is_over =
+                                |at: &egui::Pos2| self.space_eye.as_ref().is_some_and(|e| e.rect.contains(*at));
+                            if r.drag_stopped()
+                                && let Some(at) = at.filter(is_over)
+                            {
+                                put = Some((card.name.clone(), decal.clone(), Some(at)));
+                            } else if r.clicked() {
+                                put = Some((card.name.clone(), decal.clone(), None));
+                            }
+                        } else if r.clicked() {
                             chosen = Some(match &card.does {
+                                Does::Decal(d) => Does::Decal(d.clone()),
                                 Does::Look(l) => Does::Look(l.clone()),
                                 Does::Layers(l) => Does::Layers(l.clone()),
                                 Does::Filters(f) => Does::Filters(f.clone()),
@@ -163,6 +212,9 @@ impl App {
                 }
             },
         );
+        if let Some((name, decal, at)) = put {
+            self.put_decal(&name, decal, at);
+        }
         match chosen {
             Some(Does::Look(layers)) => {
                 self.chosen.layer = None;
@@ -182,8 +234,35 @@ impl App {
                     self.add_layers("done.filter", layers.collect());
                 }
             }
-            None => {}
+            Some(Does::Decal(_)) | None => {}
         }
+    }
+
+    /// At the right of the tabs: how much of the collection has come.
+    fn coming(&self, ui: &Ui, bar: Rect) {
+        let look = self.collection.look();
+        let words = match (look.coming, look.fault) {
+            (Some(coming), _) => {
+                format!("{}   {}", label("collection.coming"), crate::updates::megabytes(coming))
+            }
+            (None, Some(fault)) if self.engine.library.materials.is_empty() => {
+                let code = if fault == app_collection::Fault::Disk { "collection.disk" } else { "updates.offline" };
+                label(code).to_owned()
+            }
+            _ => return,
+        };
+        text(ui.painter(), bar.right_center(), Align2::RIGHT_CENTER, &words, Type::Small, tokens::TEXT_MUTED, 260.0);
+        if let Some((done, all)) = look.coming {
+            let line = Rect::from_min_max(pos2(bar.max.x - 160.0, bar.max.y), pos2(bar.max.x, bar.max.y + 2.0));
+            ui.painter().rect_filled(line, 1.0, tokens::LINE);
+            let wide = line.width() * (done as f32 / all.max(1) as f32);
+            ui.painter().rect_filled(Rect::from_min_size(line.min, vec2(wide, 2.0)), 1.0, tokens::ACCENT);
+        }
+    }
+
+    pub fn decal_picture(&mut self, ctx: &egui::Context, path: &str) -> Option<TextureHandle> {
+        let file = self.engine.library.file(path).map(|p| small_picture(&p));
+        self.shelf.from_file(ctx, file, path)
     }
 
     /// The brush: round, or one of the pictures from the library.
@@ -245,7 +324,7 @@ impl App {
             Tab::Materials => &self.shelf.all.materials,
             Tab::Wear => &self.shelf.all.wear,
             Tab::Filters => &self.shelf.all.filters,
-            Tab::Pictures => &[],
+            Tab::Pictures | Tab::Decals => &[],
         };
         let does = |layers: &[Layer]| match tab {
             Tab::Looks => Does::Look(layers.to_vec()),
@@ -273,6 +352,13 @@ impl App {
             }
             return out;
         }
+        if tab == Tab::Decals {
+            for (e, decal) in self.engine.library.decals.clone() {
+                let picture = self.decal_picture(ctx, &e.path).map(|t| (t.id(), whole));
+                out.push(Card { name: e.name, picture, does: Does::Decal(decal) });
+            }
+            return out;
+        }
         let folder = match tab {
             Tab::Looks => "smart",
             Tab::Materials => "materials",
@@ -288,8 +374,9 @@ impl App {
     }
 }
 
-fn draw(ui: &Ui, rect: Rect, card: &Card) -> bool {
-    let r = ui.interact(rect, ui.scope_id().with((&card.name, rect.min.x as i32)), Sense::click());
+fn draw(ui: &Ui, rect: Rect, card: &Card) -> egui::Response {
+    let sense = if matches!(card.does, Does::Decal(_)) { Sense::click_and_drag() } else { Sense::click() };
+    let r = ui.interact(rect, ui.scope_id().with((&card.name, rect.min.x as i32)), sense);
     let picture = Rect::from_min_size(rect.min, vec2(rect.width(), rect.width()));
     ui.painter().rect_filled(picture, tokens::RADIUS, tokens::SURFACE_SUNK);
     if let Some((id, uv)) = card.picture {
@@ -301,5 +388,5 @@ fn draw(ui: &Ui, rect: Rect, card: &Card) -> bool {
     let ink = if r.hovered() { tokens::TEXT } else { tokens::TEXT_MUTED };
     let at = pos2(rect.center().x, picture.max.y + 11.0);
     text(ui.painter(), at, Align2::CENTER_CENTER, &card.name, Type::Small, ink, rect.width());
-    r.clicked()
+    r
 }

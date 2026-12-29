@@ -5,7 +5,7 @@ use crate::picture::Picture;
 use crate::settings::Settings;
 use crate::tools::{Hold, Hover, Tool};
 use crate::work::{self, Loaded, News, Post, Shaped, Shaper, Want};
-use app_engine::{Around, Channel, Engine, Gpu, Library, Line};
+use app_engine::{Around, Channel, Engine, Gpu, Line};
 use app_labels::label;
 use app_project::{Project, Store};
 use app_ui_kit::tokens::{self, Type};
@@ -109,6 +109,8 @@ pub struct App {
     /// The middle of the flat view, and how many points one whole map is wide.
     pub flat: Option<(egui::Vec2, f32)>,
     /// Set while the flat view has its turn.
+    /// How the model was last seen.
+    pub space_eye: Option<crate::camera::Eye>,
     pub flat_now: Option<crate::view::FlatEye>,
     /// Which of the two pictures what he holds, or points at, belongs to.
     pub hold_flat: bool,
@@ -131,6 +133,12 @@ pub struct App {
     painted_changes: (u64, u64, Option<u64>, bool),
     pub lines: [Lines; 2],
     pub line_keys: u64,
+    pub updates: app_update::Updates,
+    pub collection: app_collection::Collection,
+    pub update_button: crate::updates::UpdateButton,
+    pub library_root: Option<PathBuf>,
+    /// The light he has chosen has not come yet.
+    pub missing_light: bool,
     /// Counts finished bakes.
     pub bakes: u64,
 }
@@ -155,13 +163,12 @@ enum Leaving {
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let render = cc.wgpu_render_state.clone().ok_or_else(crate::no_card)?;
-        let mut engine = Engine::new(Gpu { device: render.device.clone(), queue: render.queue.clone() });
+        let engine = Engine::new(Gpu { device: render.device.clone(), queue: render.queue.clone() });
         let (to, news) = std::sync::mpsc::channel();
         let post = Post { to, ctx: cc.egui_ctx.clone() };
-        if let Some(root) = library_folder() {
-            engine.library = Library::open(&root);
-        }
         let settings = Settings::read();
+        let library_root = library_folder();
+        let (updates, collection) = crate::updates::begin(&post, library_root.as_deref());
         let mut app = Self {
             shaper: Shaper::new(post.clone()),
             engine,
@@ -182,6 +189,7 @@ impl App {
             camera: Moving::default(),
             flat: None,
             flat_now: None,
+            space_eye: None,
             hold_flat: false,
             hover_flat: false,
             pictures: Default::default(),
@@ -201,9 +209,18 @@ impl App {
             lines: Default::default(),
             line_keys: 0,
             bakes: 0,
+            updates,
+            collection,
+            update_button: Default::default(),
+            library_root,
+            missing_light: false,
             settings,
         };
         app.set_light();
+        app.scan_library();
+        if app.take_up() {
+            return Ok(app);
+        }
         if let Some(path) = std::env::args_os().nth(1) {
             let path = PathBuf::from(path);
             let name = path.to_string_lossy().into_owned();
@@ -220,6 +237,8 @@ impl App {
             "night" => Around::Night,
             path => Around::Library(path.to_owned()),
         };
+        self.missing_light =
+            matches!(&around, Around::Library(p) if !self.engine.library.around.iter().any(|e| e.path == *p));
         self.engine.set_around(&around);
         self.pictures.iter_mut().for_each(Picture::forget);
     }
@@ -359,7 +378,8 @@ impl App {
 
     fn hear(&mut self, news: News) {
         match news {
-            News::Opened { project, loaded, path } => {
+            News::Library(library) => self.take_library(*library),
+            News::Opened { project, loaded, path, restored } => {
                 self.busy = None;
                 if let Some(path) = &path {
                     self.settings.used(path);
@@ -384,6 +404,14 @@ impl App {
                 });
                 self.flat = None;
                 self.pictures.iter_mut().for_each(Picture::forget);
+                if let Some(crate::work::Restored(kept)) = restored {
+                    if !kept.is_saved
+                        && let Some(d) = &mut self.doc
+                    {
+                        d.store.mark_unsaved();
+                    }
+                    self.go_on(&kept);
+                }
             }
             News::Saved { project, path } => {
                 if let Some(d) = &mut self.doc {
@@ -480,6 +508,15 @@ impl App {
             self.post.ctx.request_repaint();
         }
         self.bring_layers();
+    }
+
+    pub fn is_asking(&self) -> bool {
+        self.leaving.is_some()
+    }
+
+    /// Something the layers are made of has changed.
+    pub fn layers_again(&mut self) {
+        self.painted_changes = Default::default();
     }
 
     pub fn bake_again(&mut self) {
@@ -611,6 +648,7 @@ impl eframe::App for App {
             self.open(path);
         }
         self.keys(ui);
+        self.look_after_updates(ui);
         self.keep_up();
         if self.camera.step(ui.input(|i| i.stable_dt).min(0.05)) {
             ui.request_repaint();
@@ -655,6 +693,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        self.updates.close();
         self.settings.write();
     }
 }
@@ -667,9 +706,7 @@ pub fn inside(ui: &mut Ui, rect: Rect, name: &str) -> Ui {
     own
 }
 
-/// Beside the program, or where he has put it.
+/// Where the app keeps the collection, or a folder of his own.
 fn library_folder() -> Option<PathBuf> {
-    let named = std::env::var_os("FORM_LIBRARY").map(PathBuf::from);
-    let beside = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join("library")));
-    named.into_iter().chain(beside).find(|p| p.is_dir())
+    std::env::var_os("FORM_LIBRARY").map(PathBuf::from).or_else(crate::home::library)
 }

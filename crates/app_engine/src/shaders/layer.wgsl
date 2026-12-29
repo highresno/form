@@ -9,6 +9,11 @@ struct Layer {
     picture: vec4f,    // tiles, level, is there, relief
     more: vec4f,       // blend, first, lowest, highest
     flags: vec4f,      // invert mask, world size of a pixel, -, -
+    // A decal: where it lies and how deep it goes; to the right and up, with half its sides; how often, and which way it goes on.
+    decal: vec4f,
+    right: vec4f,
+    up: vec4f,
+    times: vec4f,
 }
 struct MaskOne { values: vec4f, kind: f32, seed: f32, mode: f32, invert: f32, part: f32, pattern: f32, level: f32, tiles: f32, z: vec4f }
 
@@ -53,6 +58,29 @@ fn lay(t: texture_2d<f32>, P: vec3f, N: vec3f, tiles: f32, level: f32, is_normal
     return Laid(vec4f(0.), bend);
 }
 
+/// A picture that lies on one place.
+struct Stuck { c: vec4f, matter: vec4f, bend: vec3f, has_bend: f32 }
+fn stick(P: vec3f, N: vec3f) -> Stuck {
+    let nothing = Stuck(vec4f(0.), vec4f(0.), vec3f(0.), 0.);
+    if (u.picture.z < .5) { return nothing; }
+    let d = P - u.decal.xyz;
+    let on = vec2f(dot(d, u.right.xyz), dot(d, u.up.xyz));
+    let out = cross(u.right.xyz, u.up.xyz);
+    let front = dot(N, out);
+    let half = vec2f(u.right.w, u.up.w);
+    let left = half - abs(on);
+    if (min(left.x, left.y) < 0. || abs(dot(d, out)) > u.decal.w || front < .1) { return nothing; }
+    var uv = (on / half * vec2f(.5, -.5) + .5) * u.times.xy;
+    // Where it does not go on, the other side must not shine through at the edge.
+    let edge = exp2(ceil(u.picture.y)) * .5 / vec2f(textureDimensions(p0));
+    uv = select(clamp(uv, min(edge, vec2f(.5)), max(1. - edge, vec2f(.5))), uv, u.times.zw > vec2f(.5));
+    var c = textureSampleLevel(p0, tiled, uv, u.picture.y);
+    c.a *= smoothstep(.1, .35, front) * clamp(min(left.x, left.y) / max(u.flags.y, 1e-6), 0., 1.);
+    let b = textureSampleLevel(p1, tiled, uv, u.picture.y);
+    let e = b.xy * 2. - 1.;
+    return Stuck(c, textureSampleLevel(p2, tiled, uv, u.picture.y), u.right.xyz * e.x + u.up.xyz * e.y, b.a);
+}
+
 /// What the layer is made of, before its mask. Colours are multiplied with their cover.
 @fragment fn content(s: Screen) -> Out {
     let p = vec2i(s.at.xy);
@@ -72,12 +100,25 @@ fn lay(t: texture_2d<f32>, P: vec3f, N: vec3f, tiles: f32, level: f32, is_normal
     // The height of a picture is in its normals already. It is kept beside, so that it does not count twice.
     var known = 0.;
     var bend = vec3f(0.);
+    var has_bend = 1.;
     if (kind == 1u) {
         let own = textureLoad(a0, p, 0);
         cover = own.a;
         c = own.rgb / max(own.a, .001);
     }
-    if (u.picture.z > .5) {
+    if (u.decal.w > 0.) {
+        let s = stick(P, N);
+        if (s.c.a <= 0.) { return Out(vec4f(0.), vec4f(0.), vec4f(.5, .5, .5, 0.)); }
+        c *= s.c.rgb;
+        cover = s.c.a;
+        rough = clamp(s.matter.x + (rough - .5), 0., 1.);
+        metal = max(s.matter.y, metal);
+        let raised = (s.matter.z - .5) * u.picture.w;
+        high += raised;
+        known = raised * s.has_bend;
+        bend = s.bend;
+        has_bend = s.has_bend;
+    } else if (u.picture.z > .5) {
         // Tinted by the colour of the layer: white leaves the picture alone.
         c = lay(p0, P, N, u.picture.x, u.picture.y, false).v.rgb * c;
         let r = lay(p2, P, N, u.picture.x, u.picture.y, false).v;
@@ -109,7 +150,7 @@ fn lay(t: texture_2d<f32>, P: vec3f, N: vec3f, tiles: f32, level: f32, is_normal
     c = clamp(c * (1. + v * vary * 1.6 + v2 * vary * .6) + v * vary * .08, vec3f(0.), vec3f(1.));
     rough = clamp(rough + v2 * grain * 1.2 + v * grain * .6, 0., 1.);
     high += v2 * grain * .35;
-    return Out(vec4f(c * cover, cover), vec4f(rough, metal, high, known), vec4f(bend * .5 + .5, 1.));
+    return Out(vec4f(c * cover, cover), vec4f(rough, metal, high, known), vec4f(bend * .5 + .5, has_bend));
 }
 
 /// One more thing on the mask.

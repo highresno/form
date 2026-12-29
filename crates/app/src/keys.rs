@@ -17,6 +17,7 @@ pub const LIST: &[(&str, &str)] = &[
     ("keys.brush_hard", "Shift + F"),
     ("keys.straight", "Shift + click"),
     ("keys.erase", "Ctrl"),
+    ("keys.decal", "G, R, S"),
     ("keys.cancel", "Esc, right-click"),
     ("keys.value", "Backspace"),
     ("action.undo", "Ctrl + Z"),
@@ -66,6 +67,7 @@ impl App {
         if !self.hold.is_none() {
             return;
         }
+        self.decal_keys(ui);
         for (tool, m, key) in Tool::keys(self.workspace) {
             if hit(*m, *key) {
                 self.tool[self.workspace as usize] = *tool;

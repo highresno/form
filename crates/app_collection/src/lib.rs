@@ -14,8 +14,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-/// The folder with the list and the packs, among the downloads of the app.
-const FOLDER: &str = "collection";
+/// Where the list and the packs lie: a branch of their own in the project, that nothing else uses.
+const FROM: &str = "https://raw.githubusercontent.com/highresno/form/collection";
 const LIST: &str = "catalog.json";
 const EVERY: Duration = Duration::from_secs(30 * 60);
 /// When the net was away, or something went wrong on the way.
@@ -54,7 +54,7 @@ impl Collection {
     /// `folder` = where it is kept. `wake` = something new can be seen.
     pub fn start(folder: PathBuf, wake: impl Fn() + Send + Sync + 'static) -> Self {
         // For trying it out with another collection.
-        let from = std::env::var("FORM_COLLECTION").unwrap_or_else(|_| format!("{}/{FOLDER}", app_update::DOWNLOADS));
+        let from = std::env::var("FORM_COLLECTION").unwrap_or_else(|_| FROM.to_owned());
         Self::start_with(from, folder, Box::new(wake))
     }
 

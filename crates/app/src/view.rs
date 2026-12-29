@@ -56,6 +56,7 @@ impl App {
         self.view_bar(&mut inside(ui, bar.expand2(vec2(1.0, 0.0)), "bar"));
         ui.painter().hline(whole.x_range(), bar.max.y, Stroke::new(1.0, tokens::LINE));
         self.sizing(ui, body);
+        self.carry_decal(ui);
         match self.split[self.workspace as usize] {
             Split::Space => self.space(&mut inside(ui, body, "space")),
             Split::Flat => self.flat_view(&mut inside(ui, body, "flat")),
@@ -92,6 +93,7 @@ impl App {
         self.flat_now = None;
         self.hands(ui, &r, Some(&eye));
         let eye = Eye::new(self.camera.now, rect, size);
+        self.space_eye = Some(eye);
         self.draw_space(ui, &eye);
         self.over(ui, &eye, r.contains_pointer());
         self.gizmo(ui, rect);
@@ -166,6 +168,7 @@ impl App {
                     _ => self.camera.zoom(-delta.y * 0.04),
                 },
                 Hold::Size { .. } => return,
+                Hold::Decal(crate::decals::Held { by_key: true, .. }) => return,
                 _ if ui.input(|i| i.key_pressed(Key::Escape) || i.pointer.button_pressed(PointerButton::Secondary)) => {
                     self.cancel();
                     return;
@@ -417,6 +420,7 @@ impl App {
         if let Hold::Point { at, by } = self.hold {
             dot(painter, eye.point(at + by), tokens::ACCENT);
         }
+        self.decal_frame(ui, eye);
         if !is_over {
             return;
         }
@@ -730,6 +734,9 @@ impl App {
         }
         if let Some(c) = dropdown(ui, None, "channel", &all, &self.channel) {
             self.channel = c;
+        }
+        if self.now_tool() == Tool::Decal {
+            return;
         }
         ui.add_space(4.0);
         let is_paint = self

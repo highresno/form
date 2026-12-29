@@ -11,8 +11,8 @@ mod place;
 mod state;
 mod updates;
 
-/// Where the finished programs and the collection are: a folder for each, with a list of what is there.
-pub const DOWNLOADS: &str = "https://github.com/highresno/form/releases/download";
+/// Where the finished programs are: a folder for each channel.
+const DOWNLOADS: &str = "https://github.com/highresno/form/releases/download";
 
 pub use builds::{Build, Channel, Note};
 pub use fetch::{FetchFault, file as fetch_file, quiet, sha256, text as fetch_text};

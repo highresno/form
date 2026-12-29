@@ -4,7 +4,7 @@ use super::layers::name_of;
 use super::retopo::ends;
 use crate::app::App;
 use app_labels::{label, of};
-use app_project::{Blend, Filter, FilterKind, Layer, LayerKind, Mask, MaskKind, MaskMode, PatternKind};
+use app_project::{Blend, Decal, Filter, FilterKind, Layer, LayerKind, Mask, MaskKind, MaskMode, PatternKind};
 use app_ui_kit::tokens;
 use app_ui_kit::{
     Did, Pick, Row, Spec, button, chip, color_field, dropdown, heading, icon_button_at, list_row, menu_heading,
@@ -113,10 +113,13 @@ impl App {
 
     fn look_values(&mut self, ui: &mut Ui, layer: &Layer) {
         if layer.kind == LayerKind::Fill {
-            let name = if layer.picture.is_some() { "layer.tint" } else { "layer.colour" };
+            let name = if layer.picture.is_some() || layer.decal.is_some() { "layer.tint" } else { "layer.colour" };
             let mut color = layer.color;
             let did = color_row(ui, name, "layer", &mut color);
             self.change(did, "layer.colour", layer.id, |l| l.color = color);
+        }
+        if layer.decal.is_some() {
+            self.decal_values(ui, layer);
         }
         self.numbers_of(ui, layer, &LOOKS);
         let rect = words(ui, label("layer.channels"));
@@ -133,6 +136,25 @@ impl App {
         }
     }
 
+    fn decal_values(&mut self, ui: &mut Ui, layer: &Layer) {
+        let (Some(d), Some(whole)) = (&layer.decal, self.doc.as_ref().map(|d| d.loaded.model.size)) else { return };
+        let mut size = d.size / whole;
+        let did = value(ui, label("paint.size"), &mut size, Spec::new(0.002, 2.0, 0.2).percent().curved());
+        let set = |l: &mut Layer, f: &dyn Fn(&mut Decal)| l.decal.iter_mut().for_each(f);
+        self.change(did, "done.decal", layer.id, |l| set(l, &|d| d.size = size * whole));
+        let mut turn = d.turn;
+        let did = value(ui, label("decal.turn"), &mut turn, Spec::whole(-180.0, 180.0, 0.0).unit("\u{b0}"));
+        self.change(did, "done.decal", layer.id, |l| set(l, &|d| d.turn = turn));
+        if d.repeats != [false; 2] {
+            let mut long = d.long;
+            let did = value(ui, label("decal.long"), &mut long, Spec::new(0.1, 50.0, 1.0).decimals(1).curved());
+            self.change(did, "done.decal", layer.id, |l| set(l, &|d| d.long = long));
+        }
+        let mut reach = d.reach;
+        let did = value(ui, label("decal.reach"), &mut reach, Spec::new(0.01, 2.0, 0.5).curved());
+        self.change(did, "done.decal", layer.id, |l| set(l, &|d| d.reach = reach));
+    }
+
     fn pattern_part(&mut self, ui: &mut Ui, layer: &Layer) {
         let id = layer.id;
         heading(ui, label("layer.pattern"));
@@ -140,7 +162,7 @@ impl App {
             .chain(self.engine.library.materials.iter().map(|e| (Some(e.path.clone()), e.name.clone())))
             .map(|(value, words)| Pick { value, words, icon: None })
             .collect();
-        if materials.len() > 1 {
+        if materials.len() > 1 && layer.decal.is_none() {
             let rect = words(ui, label("layer.library"));
             if let Some(picture) = dropdown(ui, Some(rect), "picture", &materials, &layer.picture) {
                 self.change(Did::Done, "layer.library", id, |l| l.picture = picture);

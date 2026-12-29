@@ -4,7 +4,9 @@
 mod app;
 mod bar;
 mod camera;
+mod decals;
 mod export;
+mod home;
 mod keys;
 mod panels;
 mod picture;
@@ -12,6 +14,7 @@ mod settings;
 mod shelf;
 mod start;
 mod tools;
+mod updates;
 mod view;
 mod work;
 
@@ -25,6 +28,10 @@ use std::sync::Arc;
 const WAYS: [&str; 4] = ["vulkan,dx12", "vulkan", "dx12", "gl"];
 
 fn main() {
+    if app_update::finish() {
+        return;
+    }
+    home::settle_in();
     let way = std::env::var("FORM_WAY").ok().and_then(|w| w.parse::<usize>().ok()).unwrap_or(0);
     let Err(why) = open(way) else { return };
     log::error!("{why}");

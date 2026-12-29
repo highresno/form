@@ -231,14 +231,16 @@ dependencies = [
 
 [[package]]
 name = "app"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
+ "app_collection",
  "app_engine",
  "app_labels",
  "app_mesh",
  "app_project",
  "app_retopo",
  "app_ui_kit",
+ "app_update",
  "app_uv",
  "eframe",
  "egui",
@@ -255,7 +257,7 @@ dependencies = [
 
 [[package]]
 name = "app_collection"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "app_update",
  "log",
@@ -267,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "app_engine"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "app_mesh",
  "app_project",
@@ -286,11 +288,11 @@ dependencies = [
 
 [[package]]
 name = "app_labels"
-version = "0.1.1"
+version = "0.2.0"
 
 [[package]]
 name = "app_mesh"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "glam",
  "rayon",
@@ -300,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "app_project"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "app_mesh",
  "app_retopo",
@@ -313,7 +315,7 @@ dependencies = [
 
 [[package]]
 name = "app_retopo"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "app_mesh",
  "env_logger",
@@ -328,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "app_ui_kit"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "egui",
  "kurbo",
@@ -336,7 +338,7 @@ dependencies = [
 
 [[package]]
 name = "app_update"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "log",
  "serde",
@@ -347,7 +349,7 @@ dependencies = [
 
 [[package]]
 name = "app_uv"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "app_mesh",
  "app_retopo",

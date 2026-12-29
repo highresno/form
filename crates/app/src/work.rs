@@ -36,12 +36,18 @@ pub struct Shaped {
     pub flat_tree: Bvh,
 }
 
+pub struct Restored(pub crate::home::Kept);
+
 pub enum News {
     Opened {
         project: Box<Project>,
         loaded: Arc<Loaded>,
         path: Option<PathBuf>,
+        /// Open before an update, and how it was.
+        restored: Option<Restored>,
     },
+    /// The collection was looked through.
+    Library(Box<app_engine::Library>),
     Saved {
         project: Arc<Project>,
         path: PathBuf,
@@ -103,7 +109,7 @@ pub fn open(post: &Post, path: PathBuf) {
             Ok((project, model)) => {
                 let source = Arc::unwrap_or_clone(model.source);
                 let loaded = Arc::new(load(source));
-                post.send(News::Opened { project: Box::new(project), loaded, path: Some(path) });
+                post.send(News::Opened { project: Box::new(project), loaded, path: Some(path), restored: None });
             }
             Err(e) => post.send(News::Failed(format!("error.{}", e.code()))),
         }
@@ -128,7 +134,7 @@ fn fresh(post: &Post, source: Source) {
     if let Some(size) = std::env::var("FORM_MAP").ok().and_then(|s| s.parse().ok()) {
         (project.bake.size, project.bake.rays) = (size, 16);
     }
-    post.send(News::Opened { project: Box::new(project), loaded: Arc::new(load(source)), path: None });
+    post.send(News::Opened { project: Box::new(project), loaded: Arc::new(load(source)), path: None, restored: None });
 }
 
 struct Wish {

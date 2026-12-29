@@ -7,7 +7,7 @@ const FIELD: f32 = 0.55;
 const WHEEL: f32 = 1.2;
 const MOVES_FOR: f32 = 0.18;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Camera {
     pub target: Vec3,
     /// Around the model, and up. Degrees. 0, 0 is from the front.
@@ -33,6 +33,10 @@ pub struct Moving {
 }
 
 impl Moving {
+    pub fn at(now: Camera) -> Self {
+        Self { now, to: None }
+    }
+
     pub fn go(&mut self, to: Camera) {
         self.to = Some((self.now, to, 0.0));
     }

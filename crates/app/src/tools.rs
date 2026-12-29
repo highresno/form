@@ -27,6 +27,7 @@ pub enum Tool {
     Island,
     Brush,
     Eraser,
+    Decal,
 }
 
 impl Tool {
@@ -37,7 +38,7 @@ impl Tool {
             }
             Workspace::Uv => &[Self::Seam, Self::Island],
             Workspace::Bake => &[],
-            Workspace::Paint => &[Self::Brush, Self::Eraser],
+            Workspace::Paint => &[Self::Brush, Self::Eraser, Self::Decal],
         }
     }
 
@@ -54,6 +55,7 @@ impl Tool {
             Self::Island => "tool.island",
             Self::Brush => "tool.brush",
             Self::Eraser => "tool.eraser",
+            Self::Decal => "tool.decal",
         }
     }
 
@@ -70,6 +72,7 @@ impl Tool {
             Self::Island => "island",
             Self::Brush => "brush",
             Self::Eraser => "eraser",
+            Self::Decal => "decal",
         }
     }
 
@@ -84,6 +87,7 @@ impl Tool {
             Self::RemoveLoop => "Shift+R",
             Self::Seam | Self::Eraser => "E",
             Self::Brush => "B",
+            Self::Decal => "V",
         }
     }
 
@@ -101,7 +105,9 @@ impl Tool {
             ],
             Workspace::Uv => &[(Tool::Seam, NONE, Key::E), (Tool::Island, NONE, Key::G)],
             Workspace::Bake => &[],
-            Workspace::Paint => &[(Tool::Brush, NONE, Key::B), (Tool::Eraser, NONE, Key::E)],
+            Workspace::Paint => {
+                &[(Tool::Brush, NONE, Key::B), (Tool::Eraser, NONE, Key::E), (Tool::Decal, NONE, Key::V)]
+            }
         }
     }
 
@@ -133,6 +139,7 @@ pub enum Hold {
         layer: u64,
         stroke: Stroke,
     },
+    Decal(crate::decals::Held),
     /// The size of the brush, or how hard it is, by moving the mouse.
     Size {
         hard: bool,
@@ -370,6 +377,7 @@ impl App {
                 }
             }
             Tool::Brush | Tool::Eraser => self.press_brush(ui, eye, at),
+            Tool::Decal => self.press_decal(eye, at),
         }
     }
 
@@ -460,6 +468,12 @@ impl App {
                 self.hold = Hold::Paint { layer, stroke };
                 self.last_painted = Some(to);
             }
+            Hold::Decal(held) => {
+                if let Some(eye) = eye {
+                    self.pull_decal(eye, &held, to, ui.input(|i| i.modifiers.command));
+                }
+                self.hold = Hold::Decal(held);
+            }
             other => self.hold = other,
         }
     }
@@ -515,6 +529,7 @@ impl App {
             },
             Hold::Point { by, .. } if by != Vec3::ZERO => self.end_step("done.move"),
             Hold::Island { at, by } if by != Vec2::ZERO => self.move_island(at, by),
+            Hold::Decal(_) => self.release_decal(),
             Hold::Paint { layer, stroke } => {
                 let name = match (stroke.to, stroke.erase) {
                     (StrokeTo::Mask, _) => "done.paint_mask",

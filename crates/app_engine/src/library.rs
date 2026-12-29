@@ -2,7 +2,7 @@
 
 use crate::Tex;
 use crate::gpu::{Give, Gpu, Pass};
-use app_project::{Preset, Tip, read_recipe};
+use app_project::{Decal, Preset, Tip, read_recipe};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -34,6 +34,7 @@ pub struct Library {
     pub materials: Vec<Entry>,
     pub masks: Vec<Entry>,
     pub around: Vec<Entry>,
+    pub decals: Vec<(Entry, Decal)>,
     pub brushes: Vec<(Entry, Tip, f32)>,
     /// Recipes by the folder they lie in.
     pub recipes: Vec<(String, Entry, Preset)>,
@@ -82,6 +83,16 @@ impl Library {
             let about = json(&file.with_extension("json")).unwrap_or(Value::Null);
             out.around.push(entry(file, &about, "environment"));
         }
+        for dir in list(&root.join("decals")).iter().filter(|p| p.is_dir()) {
+            let Some(about) = json(&dir.join("decal.json")) else { continue };
+            let entry = entry(dir, &about, "decal");
+            let aspect = about["aspect"].as_f64().unwrap_or(1.0) as f32;
+            let repeats = ["x", "y"].map(|k| about["repeats"].as_str() == Some(k));
+            let decal = Decal { picture: entry.path.clone(), aspect, repeats, ..Decal::default() };
+            out.decals.push((entry, decal));
+        }
+        let is_sign = |e: &Entry| e.name.to_lowercase().contains("sign");
+        out.decals.sort_by_key(|(e, _)| !is_sign(e));
         for file in list(&root.join("brushes")).iter().filter(|p| p.extension().is_some_and(|e| e == "png")) {
             let about = json(&file.with_extension("json")).unwrap_or(Value::Null);
             let of = |name: &str, otherwise: f64| about[name].as_f64().unwrap_or(otherwise) as f32;
@@ -111,6 +122,13 @@ impl Library {
             }
         }
         out
+    }
+
+    /// Goes on with what has been read of the one before. What could not be read may be there now.
+    pub(crate) fn take_over(&mut self, old: Self) -> bool {
+        let before = old.loaded.len();
+        self.loaded = old.loaded.into_iter().filter(|(_, p)| p.is_some()).collect();
+        self.loaded.len() != before
     }
 
     pub fn file(&self, path: &str) -> Option<PathBuf> {
@@ -176,10 +194,12 @@ fn load(gpu: &Gpu, smaller: &HashMap<F, Pass>, smooth: &wgpu::Sampler, path: &Pa
         })
     };
     let [rough, metal, height, shade] = ["roughness", "metallic", "height", "ao"].map(one);
-    let about = json(&path.join("material.json")).unwrap_or(Value::Null);
+    let decal = json(&path.join("decal.json"));
+    let is_decal = decal.is_some();
+    let about = decal.or_else(|| json(&path.join("material.json"))).unwrap_or(Value::Null);
     let all = |name: &str, otherwise: f64| about[name].as_f64().unwrap_or(otherwise);
     let (rough_all, metal_all) = (all("roughness", 0.5), all("metallic", 0.0));
-    let depth = (all("height_m", 0.005) / all("size_m", 1.0).max(0.001)) as f32;
+    let depth = (all("height_m", if is_decal { 0.0 } else { 0.005 }) / all("size_m", 1.0).max(0.001)) as f32;
     let mut matter = vec![0u8; (w * h * 4) as usize];
     for (i, p) in matter.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let of = |t: &Option<image::GrayImage>, otherwise: u8| t.as_ref().map_or(otherwise, |t| t.as_raw()[i]);
@@ -195,7 +215,8 @@ fn load(gpu: &Gpu, smaller: &HashMap<F, Pass>, smooth: &wgpu::Sampler, path: &Pa
             let n = n.to_rgba8();
             make(n.width(), n.height(), &n)
         }
-        None => dot([128, 128, 255, 255]),
+        // What lies under a decal still shows through one that has no shape of its own.
+        None => dot([128, 128, 255, if is_decal { 0 } else { 255 }]),
     };
     Some(Pictures { color: make(w, h, &color), normal, matter: make(w, h, &matter), depth })
 }

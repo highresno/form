@@ -112,6 +112,11 @@ impl Store {
         self.saved.as_ref().is_some_and(|s| Arc::ptr_eq(s, &self.now) || **s == *self.now)
     }
 
+    /// Nothing on disk is like this.
+    pub fn mark_unsaved(&mut self) {
+        self.saved = None;
+    }
+
     pub fn mark_saved(&mut self, what: &Arc<Project>) {
         self.saved = Some(what.clone());
     }

@@ -258,6 +258,14 @@ impl Engine {
         engine
     }
 
+    /// The collection has been looked through again. Layers that missed a picture are made anew.
+    pub fn take_library(&mut self, new: Library) {
+        let old = std::mem::replace(&mut self.library, new);
+        if self.library.take_over(old) {
+            self.stack.forget();
+        }
+    }
+
     pub fn set_model(&mut self, model: &Model, tree: &Bvh) {
         let fit = Fit::of(model);
         let s = &model.source;

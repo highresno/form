@@ -13,12 +13,14 @@ name = "form"
 path = "src/main.rs"
 
 [dependencies]
+app_collection.workspace = true
 app_engine.workspace = true
 app_labels.workspace = true
 app_mesh.workspace = true
 app_project.workspace = true
 app_retopo.workspace = true
 app_ui_kit.workspace = true
+app_update.workspace = true
 app_uv.workspace = true
 eframe.workspace = true
 egui.workspace = true

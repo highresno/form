@@ -1,5 +1,6 @@
 //! Layers, masks and filters, as they are saved. The kinds have code names; what he sees is in the labels.
 
+use crate::Decal;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -294,6 +295,8 @@ pub struct Layer {
     /// A material with pictures from the library, and how large one tile is.
     pub picture: Option<String>,
     pub picture_scale: f32,
+    /// Lies on one place instead of all over.
+    pub decal: Option<Decal>,
     pub masks: Vec<Mask>,
     pub mask_invert: bool,
     pub filters: Vec<Filter>,
@@ -327,6 +330,7 @@ impl Default for Layer {
             more_patterns: Vec::new(),
             picture: None,
             picture_scale: 1.0,
+            decal: None,
             masks: Vec::new(),
             mask_invert: false,
             filters: Vec::new(),
@@ -340,6 +344,17 @@ impl Default for Layer {
 impl Layer {
     pub fn paint() -> Self {
         Self { name: "paint".into(), kind: LayerKind::Paint, ..Self::default() }
+    }
+
+    pub fn decal(name: &str, decal: Decal) -> Self {
+        Self {
+            name: name.to_owned(),
+            is_named: true,
+            color: [1.0; 3],
+            channels: [true; 4],
+            decal: Some(decal),
+            ..Self::default()
+        }
     }
 
     pub fn adjust(kind: FilterKind) -> Self {
