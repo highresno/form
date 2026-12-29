@@ -209,7 +209,10 @@ impl App {
             if hit(NONE, key) {
                 match &mut self.flat {
                     Some((_, wide)) if self.over_flat => *wide = (*wide * 1.2f32.powf(by)).clamp(40.0, 60_000.0),
-                    _ => self.camera.zoom(by),
+                    _ => match (self.space_eye, ui.input(|i| i.pointer.latest_pos())) {
+                        (Some(eye), Some(at)) if eye.rect.contains(at) => self.zoom_to(&eye, at, by),
+                        _ => self.camera.zoom(by, None, self.size()),
+                    },
                 }
             }
         }

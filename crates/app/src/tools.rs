@@ -268,7 +268,7 @@ impl App {
         self.tool[self.workspace as usize]
     }
 
-    fn size(&self) -> f32 {
+    pub fn size(&self) -> f32 {
         self.doc.as_ref().map_or(1.0, |d| d.loaded.model.size)
     }
 

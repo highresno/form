@@ -86,10 +86,10 @@ impl App {
         let rect = ui.max_rect();
         let r = ui.interact(rect, ui.scope_id().with("space"), Sense::click_and_drag());
         let Some(size) = self.doc.as_ref().map(|d| d.loaded.model.size) else { return };
-        let eye = Eye::new(self.camera.now, rect, size);
+        let eye = self.eye(rect, size);
         self.flat_now = None;
         self.hands(ui, &r, Some(&eye));
-        let eye = Eye::new(self.camera.now, rect, size);
+        let eye = self.eye(rect, size);
         self.space_eye = Some(eye);
         self.draw_space(ui, &eye);
         self.over(ui, &eye, r.contains_pointer());
@@ -119,7 +119,7 @@ impl App {
         if r.hovered() && (wheel != 0.0 || pinch != 1.0) {
             let by = wheel / 60.0 + pinch.ln() * 5.0;
             match (eye, &mut self.flat) {
-                (Some(_), _) => self.camera.zoom(by),
+                (Some(eye), _) => self.zoom_to(eye, at, by),
                 (None, Some((mid, wide))) => {
                     let to = (*wide * 1.2f32.powf(by)).clamp(40.0, 60_000.0);
                     let off = at - rect.center();
@@ -154,6 +154,9 @@ impl App {
                 None
             };
             if let Some(b) = camera {
+                if let Some(eye) = eye {
+                    self.take_grip(eye, at, !mods.shift && !mods.command);
+                }
                 self.hold = match (mods.shift, mods.command, eye.is_some()) {
                     (_, true, _) => Hold::Zoom(b),
                     (true, ..) | (_, _, false) => Hold::Pan(b),
@@ -171,14 +174,14 @@ impl App {
                 _ => PointerButton::Primary,
             };
             match self.hold {
-                Hold::Turn(_) => self.camera.turn(glam::Vec2::new(delta.x, delta.y)),
+                Hold::Turn(_) => self.camera.turn(glam::Vec2::new(delta.x, delta.y), None),
                 Hold::Pan(_) => match (eye, &mut self.flat) {
                     (None, Some((mid, wide))) => *mid -= delta / *wide,
                     _ => self.camera.pan(glam::Vec2::new(delta.x, delta.y), rect.height()),
                 },
                 Hold::Zoom(_) => match (eye, &mut self.flat) {
                     (None, Some((_, wide))) => *wide = (*wide * 1.01f32.powf(-delta.y)).clamp(40.0, 60_000.0),
-                    _ => self.camera.zoom(-delta.y * 0.04),
+                    _ => self.camera.zoom(-delta.y * 0.04, None, self.size()),
                 },
                 Hold::Size { .. } => return,
                 Hold::Decal(crate::decals::Held { by_key: true, .. }) => return,
@@ -234,6 +237,36 @@ impl App {
         if !held {
             self.hold = Hold::None;
         }
+    }
+
+    /// The camera as it is now. Nothing of the model is so near that it is cut away.
+    pub fn eye(&self, rect: Rect, size: f32) -> Eye {
+        let from = self.camera.now.eye();
+        let near = self.doc.as_ref().and_then(|d| d.loaded.tree.nearest(from));
+        Eye::new(self.camera.now, rect, size, near.map_or(size, |n| n.distance))
+    }
+
+    /// The middle of the model, when all of it can be seen.
+    fn middle_in_view(&self) -> Option<Vec3> {
+        let model = &self.doc.as_ref()?.loaded.model;
+        (self.camera.now.tall() > model.size).then_some(model.middle)
+    }
+
+    /// Far away he turns the whole model around; close to it he turns around the place he points at.
+    fn take_grip(&mut self, eye: &Eye, at: Pos2, turns: bool) {
+        let under = self.under(eye, at).map(|p| p.0);
+        let middle = self.middle_in_view().filter(|_| turns);
+        self.camera.grip(middle.or(under));
+    }
+
+    /// Towards what is under the pointer; beside the model, towards the place there that is as far away as before.
+    pub fn zoom_to(&mut self, eye: &Eye, at: Pos2, by: f32) {
+        let under = self.under(eye, at).map(|p| p.0).unwrap_or_else(|| {
+            let (from, along) = eye.ray(at);
+            let back = eye.camera.back();
+            from + along * ((eye.camera.target - from).dot(back) / along.dot(back))
+        });
+        self.camera.zoom(by, Some(under), self.size());
     }
 
     fn look(&self) -> Look {
@@ -478,7 +511,7 @@ impl App {
         );
         if r.dragged() {
             let d = r.drag_delta();
-            self.camera.turn(glam::Vec2::new(d.x, d.y));
+            self.camera.turn(glam::Vec2::new(d.x, d.y), self.middle_in_view());
         }
         let back = self.camera.now.back();
         let (right, up) = self.camera.now.axes();

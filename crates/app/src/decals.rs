@@ -126,7 +126,7 @@ impl App {
         let Some(size) = self.doc.as_ref().map(|d| d.loaded.model.size) else { return };
         let eye = self.space_eye.unwrap_or_else(|| {
             let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0));
-            Eye::new(self.camera.now, rect, size)
+            self.eye(rect, size)
         });
         let Some((place, normal)) = self.nearest_place(&eye, at.unwrap_or(eye.rect.center())) else { return };
         let seen = eye.point_size(place) * eye.rect.height().min(eye.rect.width());
