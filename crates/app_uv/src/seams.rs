@@ -84,7 +84,7 @@ pub fn cut_up(mesh: &QuadMesh, edges: &Edges, settings: &Settings) -> Cut {
         todo = Vec::new();
         for (faces, cuts, laid) in laid {
             let good = |most: f32| laid.as_ref().is_some_and(|l| l.flips == 0 && l.stretch <= most);
-            let tube = if good(settings.stretch) { None } else { tube(mesh, edges, &faces, &normal, |e| may_cut(e)) };
+            let tube = if good(settings.stretch) { None } else { tube(mesh, edges, &faces, &normal, may_cut) };
             // A bent tube may stretch more: one straight strip is worth it.
             let is_tube =
                 tube.as_ref().is_some_and(|t| t.len() == faces.len()) || faces.iter().any(|f| rods.contains(f));
@@ -113,7 +113,7 @@ pub fn cut_up(mesh: &QuadMesh, edges: &Edges, settings: &Settings) -> Cut {
                 parts.push(tube);
                 parts
             } else {
-                split(mesh, edges, &faces, &normal, &on_line, |e| may_cut(e))
+                split(mesh, edges, &faces, &normal, &on_line, may_cut)
             };
             if parts.len() < 2 {
                 cuts.iter().filter(|e| !lies_together(mesh, edges, &faces, laid.as_ref(), **e)).for_each(|&e| {

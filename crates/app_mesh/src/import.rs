@@ -170,7 +170,7 @@ fn stl(bytes: &[u8]) -> Option<Raw> {
     };
     let count = bytes.get(80..84).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
     if bytes.len() == 84 + count * 50 {
-        for one in bytes[84..].chunks_exact(50) {
+        for one in bytes[84..].as_chunks::<50>().0 {
             let n = |i: usize| f32::from_le_bytes([one[i], one[i + 1], one[i + 2], one[i + 3]]);
             add([12, 24, 36].map(|i| Vec3::new(n(i), n(i + 4), n(i + 8))));
         }
@@ -184,7 +184,7 @@ fn stl(bytes: &[u8]) -> Option<Raw> {
                 (n.len() == 3).then(|| Vec3::new(n[0], n[1], n[2]))
             })
             .collect();
-        points.chunks_exact(3).for_each(|c| add([c[0], c[1], c[2]]));
+        points.as_chunks::<3>().0.iter().for_each(|c| add([c[0], c[1], c[2]]));
     }
     raw.points.iter().all(|p| p.is_finite()).then_some(raw)
 }
@@ -335,7 +335,7 @@ impl Gltf<'_> {
             return Err(ImportError::Damaged);
         }
         let mut triangles: Vec<[u32; 3]> = match kind {
-            4 => index.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect(),
+            4 => index.as_chunks::<3>().0.iter().map(|c| [c[0], c[1], c[2]]).collect(),
             5 => (2..index.len())
                 .map(|i| {
                     if i % 2 == 0 {

@@ -72,7 +72,7 @@ impl Spec {
         if self.curved { t.powf(1.0 / 2.5) } else { t }
     }
 
-    fn from_part(self, t: f32) -> f32 {
+    fn at_part(self, t: f32) -> f32 {
         let [a, b] = self.range;
         let t = t.clamp(0.0, 1.0);
         a + (b - a) * if self.curved { t.powf(2.5) } else { t }
@@ -140,7 +140,7 @@ fn scale(ui: &mut Ui, rect: Rect, words: &str, v: &mut f32, spec: Spec) -> Did {
         } else {
             let far = r.total_drag_delta().map_or(0.0, |d| d.x);
             let fine = if ui.input(|i| i.modifiers.shift) { 0.1 } else { 1.0 };
-            let mut next = spec.from_part(spec.to_part(held.start) + far / rect.width() * fine);
+            let mut next = spec.at_part(spec.to_part(held.start) + far / rect.width() * fine);
             if ui.input(|i| i.modifiers.command) {
                 next = spec.range[0] + ((spec.to_part(next) * 20.0).round() / 20.0) * (spec.range[1] - spec.range[0]);
             }
@@ -160,7 +160,7 @@ fn scale(ui: &mut Ui, rect: Rect, words: &str, v: &mut f32, spec: Spec) -> Did {
         did = Did::Done;
     }
     let hot = r.hovered() || r.dragged();
-    let ink = if hot { tokens::TEXT } else { tokens::TEXT };
+    let ink = tokens::TEXT;
     let base = rect.max.y - 5.0;
     for i in 0..=10 {
         let x = rect.min.x + rect.width() * i as f32 / 10.0;

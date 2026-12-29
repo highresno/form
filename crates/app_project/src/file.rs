@@ -93,7 +93,7 @@ pub fn open(path: &Path) -> Result<(Project, Model), FileError> {
     if body.len() != words * 4 {
         return Err(FileError::Damaged);
     }
-    let mut words = body.chunks_exact(4).map(|b| [b[0], b[1], b[2], b[3]]);
+    let mut words = body.as_chunks::<4>().0.iter().map(|b| [b[0], b[1], b[2], b[3]]);
     let mut number = || f32::from_le_bytes(words.next().unwrap_or_default());
     let points: Vec<Vec3> = (0..head.points).map(|_| Vec3::new(number(), number(), number())).collect();
     let mut index = || number().to_bits();

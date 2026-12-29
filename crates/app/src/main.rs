@@ -20,7 +20,30 @@ use app_ui_kit::tokens;
 use eframe::egui_wgpu::{self, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use std::sync::Arc;
 
-fn main() -> eframe::Result {
+/// The ways to reach the card, in the order they are tried. Each is tried in a program of its own, since a window can
+/// only be opened once.
+const WAYS: [&str; 4] = ["vulkan,dx12", "vulkan", "dx12", "gl"];
+
+fn main() {
+    let way = std::env::var("FORM_WAY").ok().and_then(|w| w.parse::<usize>().ok()).unwrap_or(0);
+    let Err(why) = open(way) else { return };
+    log::error!("{why}");
+    let next = way + 1;
+    let again = (next < WAYS.len()).then(|| {
+        std::env::current_exe().and_then(|me| {
+            std::process::Command::new(me).args(std::env::args_os().skip(1)).env("FORM_WAY", next.to_string()).spawn()
+        })
+    });
+    if !matches!(again, Some(Ok(_))) {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title(label("app.window"))
+            .set_description(format!("{}\n\n{why}", label("note.no_card")))
+            .show();
+    }
+}
+
+fn open(way: usize) -> eframe::Result {
     let [w, h] = tokens::WINDOW;
     let [least_w, least_h] = tokens::WINDOW_LEAST;
     let mut window = egui::ViewportBuilder::default()
@@ -34,7 +57,7 @@ fn main() -> eframe::Result {
     }
     let options = eframe::NativeOptions {
         viewport: window,
-        wgpu_options: WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(card()), ..Default::default() },
+        wgpu_options: WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(card(way)), ..Default::default() },
         ..Default::default()
     };
     eframe::run_native(
@@ -48,8 +71,8 @@ fn main() -> eframe::Result {
 }
 
 /// The fastest card, with everything it can do.
-fn card() -> WgpuSetupCreateNew {
-    WgpuSetupCreateNew {
+fn card(way: usize) -> WgpuSetupCreateNew {
+    let mut setup = WgpuSetupCreateNew {
         power_preference: wgpu::PowerPreference::HighPerformance,
         device_descriptor: Arc::new(|adapter| wgpu::DeviceDescriptor {
             label: None,
@@ -57,7 +80,10 @@ fn card() -> WgpuSetupCreateNew {
             ..Default::default()
         }),
         ..WgpuSetupCreateNew::without_display_handle()
-    }
+    };
+    let all = WAYS.get(way).copied().unwrap_or(WAYS[0]);
+    setup.instance_descriptor.backends = wgpu::Backends::from_comma_list(all);
+    setup
 }
 
 /// Words that say why the window could not open.

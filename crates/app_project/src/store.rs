@@ -133,7 +133,7 @@ mod tests {
         s.cancel_drag();
         assert_eq!(s.get().retopo.settings.quads, 4);
         assert_eq!(s.undo(), Some("quads"));
-        assert_eq!(s.get().retopo.settings.quads, 1200);
+        assert_eq!(s.get().retopo.settings.quads, 2400);
         assert!(s.is_saved() && !s.can_undo());
         assert_eq!(s.redo(), Some("quads"));
         s.edit("nothing", |_| {});

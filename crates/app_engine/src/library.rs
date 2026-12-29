@@ -160,7 +160,7 @@ fn load(gpu: &Gpu, smaller: &HashMap<F, Pass>, smooth: &wgpu::Sampler, path: &Pa
     let [rough, metal, height, shade] = ["roughness", "metallic", "height", "ao"].map(one);
     let metal_all = json(&path.join("material.json")).and_then(|j| j["metallic"].as_f64()).unwrap_or(0.0);
     let mut matter = vec![0u8; (w * h * 4) as usize];
-    for (i, p) in matter.chunks_exact_mut(4).enumerate() {
+    for (i, p) in matter.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let of = |t: &Option<image::GrayImage>, otherwise: u8| t.as_ref().map_or(otherwise, |t| t.as_raw()[i]);
         p.copy_from_slice(&[of(&rough, 128), of(&metal, (metal_all * 255.0) as u8), of(&height, 128), of(&shade, 255)]);
     }

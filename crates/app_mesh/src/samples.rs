@@ -74,7 +74,8 @@ fn can_body(p: Vec3) -> f32 {
     let frame = round_box_2d(q, vec2(0.55, 0.7), 0.13);
     let pressed = step(0.02, -0.02, frame);
     let a = q.abs();
-    let cross = (a.x * 0.7071 * 1.12 - a.y * 0.7071 * 0.88).abs() - 0.05;
+    let cross =
+        (a.x * std::f32::consts::FRAC_1_SQRT_2 * 1.12 - a.y * std::f32::consts::FRAC_1_SQRT_2 * 0.88).abs() - 0.05;
     let raised = step(0.022, -0.022, cross.max(frame + 0.05)).max(step(0.02, -0.02, q.length() - 0.17));
     d += side * (pressed * 0.034 - raised * 0.032 + step(0.016, -0.016, q.length() - 0.1) * 0.022);
     d -= step(0.022, 0.008, p.y.abs()) * 0.013 * step(-1.2, -0.9, p.z);

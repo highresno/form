@@ -331,7 +331,9 @@ fn tangents(corners: &mut [Corner]) {
     };
     let mut sums: HashMap<Key, Vec3> = HashMap::with_capacity(corners.len() / 3);
     let ways: Vec<(Vec3, bool)> = corners
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .map(|t| {
             let (e1, e2) = (t[1].point - t[0].point, t[2].point - t[0].point);
             let (a, b) = (t[1].uv - t[0].uv, t[2].uv - t[0].uv);
@@ -340,7 +342,7 @@ fn tangents(corners: &mut [Corner]) {
             (way.normalize_or_zero(), side)
         })
         .collect();
-    for (t, (way, side)) in corners.chunks_exact(3).zip(&ways) {
+    for (t, (way, side)) in corners.as_chunks::<3>().0.iter().zip(&ways) {
         for k in 0..3 {
             let (c, n) = (&t[k], t[k].normal);
             let flat = |v: Vec3| (v - n * n.dot(v)).normalize_or_zero();
@@ -349,7 +351,7 @@ fn tangents(corners: &mut [Corner]) {
             *sums.entry(key(c, *side)).or_default() += flat(*way) * angle;
         }
     }
-    for (t, (_, side)) in corners.chunks_exact_mut(3).zip(&ways) {
+    for (t, (_, side)) in corners.as_chunks_mut::<3>().0.iter_mut().zip(&ways) {
         for c in t {
             let way = sums.get(&key(c, *side)).copied().unwrap_or(Vec3::X);
             let way = way.try_normalize().unwrap_or_else(|| c.normal.any_orthonormal_vector());

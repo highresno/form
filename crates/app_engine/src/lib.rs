@@ -297,7 +297,7 @@ impl Engine {
         let fit = ground.fit;
         let mut corners = Vec::with_capacity(surface.corners.len());
         let (mut flat, mut real) = (0.0f64, 0.0f64);
-        for (t, triangle) in surface.corners.chunks_exact(3).enumerate() {
+        for (t, triangle) in surface.corners.as_chunks::<3>().0.iter().enumerate() {
             let island = surface.unwrap.island_of.get(surface.from[t] as usize).copied().unwrap_or(0) & 0xffff;
             flat += f64::from((triangle[1].uv - triangle[0].uv).perp_dot(triangle[2].uv - triangle[0].uv).abs());
             let [a, b, c] = [0, 1, 2].map(|k| fit.point(triangle[k].point));

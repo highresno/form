@@ -321,9 +321,7 @@ impl Engine {
                 self.stack.solo = Some(to);
             }
             let thumb = self.gpu.square(48, wgpu::TextureFormat::Rgba8Unorm);
-            if !self.stack.thumbs.contains_key(&l.id) {
-                self.stack.thumbs.insert(l.id, thumb);
-            }
+            self.stack.thumbs.entry(l.id).or_insert(thumb);
             if let Some(t) = self.stack.thumbs.get(&l.id) {
                 self.small(&mut e, &mask, t);
             }

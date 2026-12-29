@@ -137,7 +137,7 @@ fn upright(mut corners: Vec<Vec<Vec2>>) -> Shape {
 }
 
 fn mask(shape: &Shape, scale: f32, turn: u8, margin: f32) -> Option<Mask> {
-    let size = if turn % 2 == 0 { shape.size } else { Vec2::new(shape.size.y, shape.size.x) } * scale;
+    let size = if turn.is_multiple_of(2) { shape.size } else { Vec2::new(shape.size.y, shape.size.x) } * scale;
     let grow = margin / 2.0;
     let cells = ((size + 2.0 * grow) * N as f32).ceil();
     let (wide, tall) = (cells.x as usize + 1, cells.y as usize + 1);
