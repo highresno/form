@@ -269,3 +269,31 @@ fn an_area_holds_strokes_inside_and_can_be_a_mask() {
         b.project.layers[0].masks.clear();
     }
 }
+
+#[test]
+fn shapes_lie_where_they_are_put() {
+    let Some(mut b) = bench() else { return };
+    let (middle, size) = (b.model.middle, b.model.size);
+    // As large as can be: it goes through everything that faces it.
+    let place = Decal { at: middle, size, reach: 2.0, ..Decal::default() };
+    let show = |b: &mut Bench, m: Mask| {
+        b.project.layers[0].masks = vec![Mask { id: 900, ..m }];
+        b.red()
+    };
+    let small = Decal { size: size * 0.4, ..place.clone() };
+    let of = |kind, place: &Decal| Mask { kind, place: place.clone(), ..Mask::default() };
+    let all = show(&mut b, of(MaskKind::Rectangle, &place));
+    let square = show(&mut b, of(MaskKind::Rectangle, &small));
+    let circle = show(&mut b, of(MaskKind::Circle, &small));
+    let six = show(&mut b, of(MaskKind::Polygon, &small));
+    let three = show(&mut b, Mask { corners: 3.0, ..of(MaskKind::Polygon, &small) });
+    let round = show(&mut b, Mask { round: 1.0, ..of(MaskKind::Rectangle, &small) });
+    println!("{all} {square} {circle} {six} {three} {round}");
+    assert!(all > square && square > circle && circle > six && six > three && three > 0.0);
+    assert!((round - circle).abs() < 0.01, "a square with round corners is a circle");
+    let up = show(&mut b, of(MaskKind::Linear, &place));
+    let down = show(&mut b, of(MaskKind::Linear, &Decal { turn: 180.0, ..place.clone() }));
+    assert!((up + down - 1.0).abs() < 0.03, "{up} {down}");
+    let radial = show(&mut b, of(MaskKind::Radial, &place));
+    assert!(radial > 0.05 && radial < 0.9);
+}

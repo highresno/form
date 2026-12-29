@@ -68,6 +68,20 @@ impl Decal {
         one * self.size.max(1e-9) * self.times()
     }
 
+    /// Another width or height, with the middle where it is.
+    pub fn with_sides(&self, wide: f32, tall: f32) -> Self {
+        let (wide, tall) = (wide.max(1e-6), tall.max(1e-6));
+        Self { size: wide.max(tall), aspect: (wide / tall).clamp(0.01, 100.0), ..self.clone() }
+    }
+
+    /// From one place to another: the first is the top.
+    pub fn between(&self, top: Vec3, bottom: Vec3) -> Self {
+        let up = top - bottom;
+        let way = up.normalize_or(Vec3::Z);
+        let normal = (self.normal - way * self.normal.dot(way)).normalize_or(way.any_orthonormal_vector());
+        Self { at: (top + bottom) / 2.0, normal, up: way, turn: 0.0, size: up.length().max(1e-6), ..self.clone() }
+    }
+
     /// A place on it: from -1 to 1 each way.
     pub fn point(&self, x: f32, y: f32) -> Vec3 {
         let ([right, up, _], half) = (self.axes(), self.sides() / 2.0);

@@ -316,7 +316,8 @@ impl App {
         if icon_button_at(ui, bin, "bin", label("action.delete"), false, true).clicked() {
             self.delete_item(layer.id, id);
         }
-        let has_seed = layer.mask(id).is_some_and(|m| !matches!(m.kind, MaskKind::Painted | MaskKind::Part));
+        let has_seed =
+            layer.mask(id).is_some_and(|m| !m.kind.is_shape() && !matches!(m.kind, MaskKind::Painted | MaskKind::Part));
         if has_seed && icon_button_at(ui, shuffle, "refresh", label("action.shuffle"), false, true).clicked() {
             self.edit("action.shuffle", |p| {
                 let mask = p.layer_mut(layer.id).and_then(|l| l.mask_mut(id));

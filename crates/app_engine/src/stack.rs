@@ -175,6 +175,8 @@ impl Engine {
         one: &[f32],
     ) {
         let Some(maps) = &self.maps else { return };
+        let mut all = [0.0; 32];
+        all.iter_mut().zip(one).for_each(|(a, b)| *a = *b);
         let none = [&self.white, &self.grey, &self.white];
         let p = work.pictures.as_ref().map_or(none, |p| [&p.color, &p.normal, &p.matter]);
         self.gpu.run(
@@ -197,7 +199,7 @@ impl Engine {
                 Give::Picture(&p[1].view),
                 Give::Picture(&p[2].view),
                 Give::Sampler(&self.tiled),
-                Give::Numbers(one),
+                Give::Numbers(&all),
             ],
         );
     }
@@ -504,7 +506,8 @@ impl Engine {
         }
         let tiles = if m.kind == MaskKind::Library { m.scale * 2.0 } else { m.scale * m.pattern.tiles() };
         let level = picture.as_ref().map_or(0.0, |p| self.level(&p.color, tiles));
-        let one = [
+        let mut one = [0.0; 32];
+        one[..16].copy_from_slice(&[
             m.amount,
             m.contrast,
             m.scale,
@@ -521,7 +524,15 @@ impl Engine {
             z[1],
             0.0,
             0.0,
-        ];
+        ]);
+        if let Some(ground) = self.ground.as_ref().filter(|_| m.kind.is_shape()) {
+            let ([right, up, _], half) = (m.place.axes(), m.place.sides() * ground.fit.scale / 2.0);
+            let (at, pixel) = (ground.fit.point(m.place.at), self.maps.as_ref().map_or(1.0, |m| m.pixel));
+            one[16..20].copy_from_slice(&[at.x, at.y, at.z, m.place.depth() * ground.fit.scale]);
+            one[20..24].copy_from_slice(&[right.x, right.y, right.z, half.x]);
+            one[24..28].copy_from_slice(&[up.x, up.y, up.z, half.y]);
+            one[28..32].copy_from_slice(&[m.soft, m.round, m.corners.round().clamp(3.0, 64.0), pixel]);
+        }
         let work = Work { numbers: work.numbers, under: work.under, pictures: picture };
         let to = self.spare(n, MASK);
         // A picture one pixel large reads as zero outside; so it is spread first.

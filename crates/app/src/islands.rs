@@ -89,7 +89,7 @@ impl App {
                 let turn = (a.angle() - b.angle()).to_degrees();
                 Held { turn: if snap { (turn / 15.0).round() * 15.0 } else { turn }, ..held }
             }
-            Grab::Size | Grab::Long => {
+            Grab::Size | Grab::Long | Grab::Wide | Grab::Tall | Grab::Draw { .. } => {
                 let scale = (b.length() / a.length().max(4.0)).clamp(0.05, 20.0);
                 Held { scale: if snap { (scale * 10.0).round().max(1.0) / 10.0 } else { scale }, ..held }
             }

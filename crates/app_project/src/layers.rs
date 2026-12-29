@@ -33,6 +33,8 @@ kinds! {
         Ground = "ground", Smudges = "smudges", Noise = "noise", Part = "part", Pattern = "pattern", Library = "library",
         // Painted by hand. It adds where it is white, takes away where it is black, and leaves the rest alone.
         Painted = "painted",
+        // Laid on the model by hand, and moved like a decal.
+        Rectangle = "rectangle", Circle = "circle", Polygon = "polygon", Linear = "linear", Radial = "radial",
     }
 }
 kinds! {
@@ -181,8 +183,27 @@ pub struct Mask {
     pub pattern: PatternKind,
     /// A picture from the library, for `Library`.
     pub picture: Option<String>,
+    /// Where a shape or a gradient lies on the model.
+    pub place: Decal,
+    /// How soft the edge of a shape is, how round its corners are, and how many it has.
+    pub soft: f32,
+    pub round: f32,
+    pub corners: f32,
     /// What all masks have in common, and the strokes if it is painted.
     pub cover: Cover,
+}
+
+impl MaskKind {
+    pub const SHAPES: [Self; 5] = [Self::Rectangle, Self::Circle, Self::Polygon, Self::Linear, Self::Radial];
+
+    /// It has a place on the model.
+    pub fn is_shape(self) -> bool {
+        Self::SHAPES.contains(&self)
+    }
+
+    pub fn is_gradient(self) -> bool {
+        matches!(self, Self::Linear | Self::Radial)
+    }
 }
 
 impl Mask {
@@ -219,6 +240,10 @@ impl Default for Mask {
             part: 0,
             pattern: PatternKind::Cells,
             picture: None,
+            place: Decal { size: 0.0, ..Decal::default() },
+            soft: 0.0,
+            round: 0.0,
+            corners: 6.0,
             cover: Cover::default(),
         }
     }
@@ -486,6 +511,15 @@ impl Layer {
 
     pub fn group() -> Self {
         Self { name: "group".into(), kind: LayerKind::Group, ..Self::default() }
+    }
+
+    /// Where a decal, or a mask that is a shape, lies.
+    pub fn place_mut(&mut self, spot: Spot) -> Option<&mut Decal> {
+        match spot {
+            Spot::Content(_) => self.decal.as_mut(),
+            Spot::Mask(id) => self.mask_mut(id).filter(|m| m.kind.is_shape()).map(|m| &mut m.place),
+            _ => None,
+        }
     }
 
     pub fn is_group(&self) -> bool {

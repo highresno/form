@@ -192,8 +192,13 @@ impl App {
             if menu_row(ui, Some("brush"), label("mask.painted"), "", false, true) {
                 new = Some(Mask::painted());
             }
+            for kind in MaskKind::SHAPES {
+                if menu_row(ui, Some(kind.code()), &of("mask", kind.code()), "", false, true) {
+                    new = Some(Mask { kind, ..Mask::default() });
+                }
+            }
             menu_heading(ui, label("mask.smart"));
-            for kind in MaskKind::ALL.iter().filter(|k| **k != MaskKind::Painted) {
+            for kind in MaskKind::ALL.iter().filter(|k| **k != MaskKind::Painted && !k.is_shape()) {
                 if *kind == MaskKind::Library && self.engine.library.masks.is_empty() {
                     continue;
                 }
@@ -215,6 +220,9 @@ impl App {
             }
             if mask.kind == MaskKind::Pattern {
                 (mask.pattern, mask.scale) = (PatternKind::Dots, 1.0);
+            }
+            if mask.kind.is_shape() {
+                self.shape_here(&mut mask);
             }
             // A painted one shows what he has chosen, to begin with.
             let within = self.project().and_then(|p| p.selection.filter(|_| mask.is_painted()));
@@ -239,7 +247,8 @@ impl App {
         self.inside_head(ui, layer, mask.id);
         self.kind_values(ui, mask);
         // One part has no pattern of its own to change.
-        for (code, spec, get) in MASK.iter().filter(|_| !matches!(mask.kind, MaskKind::Part | MaskKind::Painted)) {
+        let has_pattern = !mask.kind.is_shape() && !matches!(mask.kind, MaskKind::Part | MaskKind::Painted);
+        for (code, spec, get) in MASK.iter().filter(|_| has_pattern) {
             let mut own = mask.clone();
             let mut v = *get(&mut own);
             let did = value(ui, label(code), &mut v, *spec);
@@ -293,8 +302,48 @@ impl App {
                     self.change_mask(Did::Done, "layer.library", mask.id, |m| m.picture = p);
                 }
             }
+            _ if mask.kind.is_shape() => self.shape_values(ui, mask),
             _ => {}
         }
+    }
+
+    fn shape_values(&mut self, ui: &mut Ui, mask: &Mask) {
+        let Some(whole) = self.doc.as_ref().map(|d| d.loaded.model.size) else { return };
+        let (d, kind) = (&mask.place, mask.kind);
+        let length = Spec::new(0.002, 2.0, 0.2).percent().curved();
+        if kind == MaskKind::Linear {
+            let mut size = d.size / whole;
+            let did = value(ui, label("decal.long"), &mut size, length);
+            self.change_mask(did, "done.shape", mask.id, |m| m.place.size = size * whole);
+        } else {
+            let sides = d.sides() / whole;
+            for (code, k) in [("shape.wide", 0), ("shape.tall", 1)] {
+                let mut now = sides;
+                let did = value(ui, label(code), &mut now[k], length);
+                self.change_mask(did, "done.shape", mask.id, |m| {
+                    m.place = m.place.with_sides(now.x * whole, now.y * whole);
+                });
+            }
+        }
+        let mut turn = d.turn;
+        let did = value(ui, label("decal.turn"), &mut turn, Spec::whole(-180.0, 180.0, 0.0).unit("\u{b0}"));
+        self.change_mask(did, "done.shape", mask.id, |m| m.place.turn = turn);
+        if kind.is_gradient() {
+            return;
+        }
+        let mut set = |code: &str, spec: Spec, get: fn(&mut Mask) -> &mut f32| {
+            let mut v = *get(&mut mask.clone());
+            let did = value(ui, label(code), &mut v, spec);
+            self.change_mask(did, "done.shape", mask.id, |m| *get(m) = v);
+        };
+        if kind == MaskKind::Polygon {
+            set("shape.corners", Spec::whole(3.0, 12.0, 6.0), |m| &mut m.corners);
+        }
+        if kind != MaskKind::Circle {
+            set("shape.round", Spec::part(0.0), |m| &mut m.round);
+        }
+        set("shape.soft", Spec::part(0.0), |m| &mut m.soft);
+        set("decal.reach", Spec::new(0.01, 2.0, 0.5).curved(), |m| &mut m.place.reach);
     }
 
     // ---- smart filters ----

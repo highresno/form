@@ -64,7 +64,7 @@ tool.island = Move island
 tool.brush = Brush
 tool.eraser = Eraser
 tool.pick = Selection
-tool.decal = Move decal
+tool.decal = Move decal or shape
 
 # Retopo
 retopo.automatic = Automatic
@@ -252,6 +252,16 @@ mask.part = One part
 mask.pattern = Pattern
 mask.library = Library
 mask.painted = Painted mask
+mask.rectangle = Rectangle
+mask.circle = Circle
+mask.polygon = Polygon
+mask.linear = Gradient
+mask.radial = Radial gradient
+shape.wide = Width
+shape.tall = Height
+shape.corners = Corners
+shape.round = Roundness
+shape.soft = Softness
 mask.smart = Smart masks
 filter.blur = Blur
 filter.sharpen = Sharpen
@@ -467,6 +477,7 @@ done.erase = Erase
 done.paint_mask = Paint mask
 done.preset = Preset
 done.decal = Decal
+done.shape = Shape
 
 # Keys
 keys.turn = Turn

@@ -15,7 +15,47 @@ struct Layer {
     up: vec4f,
     times: vec4f,
 }
-struct MaskOne { values: vec4f, kind: f32, seed: f32, mode: f32, invert: f32, part: f32, pattern: f32, level: f32, tiles: f32, z: vec4f }
+struct MaskOne { values: vec4f, kind: f32, seed: f32, mode: f32, invert: f32, part: f32, pattern: f32, level: f32, tiles: f32, z: vec4f,
+    // A shape: where it lies and how deep it goes; to the right and up, with half its sides; soft, round, corners, a pixel.
+    at: vec4f, right: vec4f, up: vec4f, shape: vec4f }
+
+/// How far outside a shape a place on it is. Less than nothing is inside.
+fn outside(kind: u32, q: vec2f, half: vec2f) -> f32 {
+    let least = min(half.x, half.y);
+    if (kind == 13u) {
+        let r = m.shape.y * least;
+        let d = abs(q) - half + r;
+        return length(max(d, vec2f(0.))) + min(max(d.x, d.y), 0.) - r;
+    }
+    let one = q / half;
+    if (kind == 14u) {
+        let far = length(one);
+        return far * (far - 1.) / max(length(one / half), 1e-9);
+    }
+    // One side of the polygon after the other is turned to the same place.
+    let turn = 3.14159265 / m.shape.z;
+    let a = atan2(one.x, one.y);
+    let own = a - (floor(a / (2. * turn)) + .5) * 2. * turn;
+    let p = length(one) * vec2f(cos(own), sin(own));
+    let r = m.shape.y * cos(turn);
+    let d = p.x - cos(turn);
+    let side = tan(turn) * (cos(turn) - r);
+    let past = max(abs(p.y) - side, 0.);
+    return select(d, length(vec2f(max(d + r, 0.), past)) - r, d + r > 0.) * least;
+}
+fn shape(kind: u32, P: vec3f, N: vec3f) -> f32 {
+    let d = P - m.at.xyz;
+    let half = max(vec2f(m.right.w, m.up.w), vec2f(1e-6));
+    let q = vec2f(dot(d, m.right.xyz), dot(d, m.up.xyz));
+    // Gradients go through the whole model.
+    if (kind == 16u) { return clamp(q.y / half.y * .5 + .5, 0., 1.); }
+    let out = cross(m.right.xyz, m.up.xyz);
+    let deep = dot(d, out);
+    if (kind == 17u) { return clamp(1. - length(vec3f(q / half, deep / min(half.x, half.y))), 0., 1.); }
+    if (abs(deep) > m.at.w) { return 0.; }
+    let soft = max(m.shape.x * min(half.x, half.y), m.shape.w * .7);
+    return (1. - smoothstep(-soft, soft, outside(kind, q, half))) * smoothstep(.05, .2, dot(N, out));
+}
 
 @group(0) @binding(0) var<uniform> u: Layer;
 @group(0) @binding(1) var normals: texture_2d<f32>;
@@ -164,6 +204,8 @@ fn stick(P: vec3f, N: vec3f) -> Stuck {
     var g = 1.;
     if (kind == 100u) {
         g = textureLoad(a0, p, 0).r;
+    } else if (kind >= 13u && kind <= 17u) {
+        g = shape(kind, place.xyz, N);
     } else if (kind == 9u) {
         g = step(abs(place.w - 1. - m.part), .5);
     } else if (kind == 10u || kind == 11u) {

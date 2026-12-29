@@ -178,7 +178,7 @@ impl App {
                 (Workspace::Paint, 1) => {
                     if let Some((id, _)) = self.chosen_decal() {
                         self.edit("done.decal", |p| {
-                            let decal = p.layer_mut(id).and_then(|l| l.decal.as_mut());
+                            let decal = p.layer_of_mut(id).and_then(|l| l.place_mut(id));
                             decal.into_iter().for_each(|d| d.turn = 0.0);
                         });
                     }
