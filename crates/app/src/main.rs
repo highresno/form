@@ -10,6 +10,7 @@ mod focus;
 mod home;
 mod islands;
 mod keys;
+mod layout;
 mod panels;
 mod picture;
 mod settings;

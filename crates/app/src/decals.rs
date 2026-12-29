@@ -1,6 +1,6 @@
 //! Decals and signs: put on the model, then moved, turned and scaled where they lie.
 
-use crate::app::{App, Split, Workspace};
+use crate::app::{App, Workspace};
 use crate::camera::Eye;
 use crate::tools::{Hold, Tool};
 use app_project::{Decal, Layer};
@@ -135,9 +135,7 @@ impl App {
         let decal = Decal { at: place, normal, up: self.upright(normal), size, ..decal };
         self.add_layers("done.decal", vec![Layer::decal(name, decal)]);
         self.tool[Workspace::Paint as usize] = Tool::Decal;
-        if self.split[Workspace::Paint as usize] == Split::Flat {
-            self.split[Workspace::Paint as usize] = Split::Both;
-        }
+        self.wanted = Some(app_docking::Panel::Canvas);
     }
 
     /// He pressed with the tool: on a handle, on the decal itself, or on another one.

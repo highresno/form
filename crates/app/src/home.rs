@@ -45,6 +45,10 @@ pub fn settle_in() {
     {
         log::warn!("the settings could not be taken over: {e}");
     }
+    let layouts = before.iter().filter_map(|f| f.parent()).map(|d| d.join(crate::layout::FILE)).find(|f| f.exists());
+    if let Some(from) = layouts {
+        let _ = std::fs::copy(from, own.join(crate::layout::FILE));
+    }
 }
 
 pub const SETTINGS: &str = "settings.json";
@@ -133,7 +137,7 @@ impl App {
 
     /// What a new version may write to in another way than this one.
     pub fn his_work(&self) -> Vec<PathBuf> {
-        let own = folder().map(|f| [SETTINGS, WORK, ABOUT].map(|n| f.join(n)));
+        let own = folder().map(|f| [SETTINGS, crate::layout::FILE, WORK, ABOUT].map(|n| f.join(n)));
         let open = self.doc.as_ref().and_then(|d| d.path.clone());
         own.into_iter().flatten().chain(open).collect()
     }

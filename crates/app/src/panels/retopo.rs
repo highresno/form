@@ -20,21 +20,23 @@ pub fn ends<const N: usize>(row: Rect) -> [Rect; N] {
 }
 
 impl App {
-    pub fn retopo_panels(&mut self, list: &mut Ui, side: &mut Ui) {
-        let Some(project) = self.project() else { return };
-        scroll(list, "retopo list", |ui| {
-            self.card(ui, &project);
-            self.step_list(ui, &project);
-            self.part_list(ui, &project);
+    pub fn retopo_list(&mut self, ui: &mut Ui, project: &Project) {
+        scroll(ui, "retopo list", |ui| {
+            self.card(ui, project);
+            self.step_list(ui, project);
+            self.part_list(ui, project);
             ui.add_space(16.0);
         });
-        scroll(side, "retopo side", |ui| {
+    }
+
+    pub fn retopo_values(&mut self, ui: &mut Ui, project: &Project) {
+        scroll(ui, "retopo side", |ui| {
             if let Some(step) = self.chosen.step.filter(|id| project.retopo.steps.iter().any(|s| s.id == *id)) {
-                self.step_values(ui, &project, step);
+                self.step_values(ui, project, step);
             } else if let Some(part) = self.chosen.part {
-                self.part_values(ui, &project, part);
+                self.part_values(ui, project, part);
             } else {
-                self.whole_values(ui, &project);
+                self.whole_values(ui, project);
             }
         });
     }

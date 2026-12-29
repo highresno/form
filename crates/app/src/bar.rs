@@ -63,6 +63,7 @@ impl App {
                 note_line(ui, label(code), keys);
             }
         });
+        self.layout_menu(&mut right);
     }
 
     fn file_menu(&mut self, ui: &mut Ui) {

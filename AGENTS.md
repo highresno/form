@@ -19,4 +19,5 @@ Rules
 - No GitHub Actions. Finished programs are made on his PC with `pc/publish.ps1`, once in a while.
 - The collection is on the branch `collection`, not in the app. A new kind of thing in it needs a reader in `app_engine/src/library.rs`.
 - Try the update button in a folder of its own (a bare copy of the project as `origin`, `APP_CHANNEL` and `APP_COMMIT` set, `pc/build.sh`), never in his real install.
+- Names and logic follow his apps Create and Imagine, so that he can jump between them. Where Substance Painter does it otherwise, his apps win. Docking in `app_docking` works as in Create.
 - One action is one undo. Esc or right click cancels a drag.

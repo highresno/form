@@ -1,8 +1,9 @@
 //! The picture in the middle: the model, the flat map, and what lies over them.
 
-use crate::app::{App, Show, Split, Workspace, inside};
+use crate::app::{App, Show, Workspace, inside};
 use crate::camera::Eye;
 use crate::tools::{Hold, Hover, Part, Tool, line, path};
+use app_docking::Panel;
 use app_engine::{Channel, Line, Look, Mode, Scene};
 use app_labels::label;
 use app_mesh::NONE;
@@ -56,26 +57,22 @@ fn shown(color: Color32, part: f32) -> Color32 {
 }
 
 impl App {
-    pub fn view(&mut self, ui: &mut Ui) {
-        let whole = ui.max_rect();
-        let bar = Rect::from_min_size(whole.min, vec2(whole.width(), tokens::VIEW_BAR));
-        let body = Rect::from_min_max(pos2(whole.min.x, bar.max.y), whole.max);
-        self.view_bar(&mut inside(ui, bar.expand2(vec2(1.0, 0.0)), "bar"));
-        ui.painter().hline(whole.x_range(), bar.max.y, Stroke::new(1.0, tokens::LINE));
+    pub fn canvas_panel(&mut self, ui: &mut Ui) {
+        let body = ui.max_rect();
         self.sizing(ui);
         self.carry_decal(ui);
-        self.carry_island(ui);
-        match self.split[self.workspace as usize] {
-            Split::Space => self.space(&mut inside(ui, body, "space")),
-            Split::Flat => self.flat_view(&mut inside(ui, body, "flat")),
-            Split::Both => {
-                let mid = body.center().x.round();
-                self.space(&mut inside(ui, Rect::from_min_max(body.min, pos2(mid, body.max.y)), "space"));
-                self.flat_view(&mut inside(ui, Rect::from_min_max(pos2(mid, body.min.y), body.max), "flat"));
-                ui.painter().vline(mid, body.y_range(), Stroke::new(1.0, tokens::LINE));
-            }
+        self.space(&mut inside(ui, body.expand(1.0), "space"));
+        self.tool_column(ui, body);
+    }
+
+    pub fn map_panel(&mut self, ui: &mut Ui) {
+        let body = ui.max_rect();
+        if self.canvas.is_none() {
+            self.sizing(ui);
         }
-        if !self.clean {
+        self.carry_island(ui);
+        self.flat_view(&mut inside(ui, body.expand(1.0), "flat"));
+        if self.canvas.is_none() {
             self.tool_column(ui, body);
         }
     }
@@ -87,7 +84,6 @@ impl App {
         let r = ui.interact(rect, ui.scope_id().with("space"), Sense::click_and_drag());
         let Some(size) = self.doc.as_ref().map(|d| d.loaded.model.size) else { return };
         let eye = self.eye(rect, size);
-        self.flat_now = None;
         self.hands(ui, &r, Some(&eye));
         let eye = self.eye(rect, size);
         self.space_eye = Some(eye);
@@ -165,7 +161,7 @@ impl App {
                 self.hold_flat = eye.is_none();
             } else if pressed(PointerButton::Primary) {
                 self.hold_flat = eye.is_none();
-                let flat = self.flat_now.map(|f| f.uv(at));
+                let flat = self.flat_now.filter(|_| eye.is_none()).map(|f| f.uv(at));
                 self.press(ui, eye, at, flat);
             }
         } else if !self.hold.is_none() && self.hold_flat == eye.is_none() {
@@ -205,7 +201,7 @@ impl App {
         }
         if self.hold.is_none() {
             if r.contains_pointer() {
-                let flat = self.flat_now.map(|f| f.uv(at));
+                let flat = self.flat_now.filter(|_| eye.is_none()).map(|f| f.uv(at));
                 self.point_at(ui, eye, at, flat);
                 self.hover_flat = eye.is_none();
             } else if self.hover_flat == eye.is_none() {
@@ -614,6 +610,9 @@ impl App {
     // ---- over the picture ----
 
     fn tool_column(&mut self, ui: &mut Ui, body: Rect) {
+        if self.clean {
+            return;
+        }
         let mut y = body.min.y + 10.0;
         for tool in Tool::all(self.workspace) {
             let rect = Rect::from_min_size(pos2(body.min.x + 10.0, y), vec2(tokens::TOOL, tokens::TOOL));
@@ -625,52 +624,67 @@ impl App {
         }
     }
 
-    fn view_bar(&mut self, ui: &mut Ui) {
+    /// What the canvas and the tool are set to. When there is too little room for it, it can be pulled sideways.
+    pub fn view_bar(&mut self, ui: &mut Ui) {
         let whole = ui.max_rect();
-        let row = |ui: &mut Ui, rect: Rect, add: &mut dyn FnMut(&mut Ui)| {
-            let layout = egui::Layout::left_to_right(egui::Align::Center);
-            let mut own = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
-            own.spacing_mut().item_spacing.x = tokens::SPACE_1;
-            add(&mut own);
-        };
-        let mut left = whole;
-        left.min.x += 8.0;
-        row(ui, left, &mut |ui| match self.workspace {
-            Workspace::Retopo => self.retopo_bar(ui),
-            Workspace::Uv => self.uv_bar(ui),
-            Workspace::Bake => {}
-            Workspace::Paint => self.paint_bar(ui),
+        let needs = self.bar_wide[0] + self.bar_wide[1] + tokens::SPACE_6;
+        let is_tight = needs > whole.width();
+        let mut place = whole;
+        let mut scroll = egui::ScrollArea::horizontal().id_salt("bar").auto_shrink([false, false]);
+        scroll = scroll.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        ui.style_mut().always_scroll_the_only_direction = true;
+        scroll.show(ui, |ui| {
+            if is_tight {
+                place = Rect::from_min_size(ui.max_rect().min, vec2(needs, whole.height()));
+                ui.allocate_exact_size(place.size(), Sense::hover());
+            }
+            self.bar_sides(ui, place);
         });
-        let layout = egui::Layout::right_to_left(egui::Align::Center);
-        let mut right = whole;
-        right.max.x -= 6.0;
-        let mut own = ui.new_child(egui::UiBuilder::new().max_rect(right).layout(layout));
-        own.spacing_mut().item_spacing.x = tokens::SPACE_1;
+    }
+
+    fn bar_sides(&mut self, ui: &mut Ui, place: Rect) {
+        let side = |ui: &mut Ui, layout: egui::Layout| {
+            let mut own = ui.new_child(egui::UiBuilder::new().max_rect(place).layout(layout));
+            own.spacing_mut().item_spacing.x = tokens::SPACE_1;
+            own
+        };
+        let mut left = side(ui, egui::Layout::left_to_right(egui::Align::Center));
+        match self.workspace {
+            Workspace::Retopo => self.retopo_bar(&mut left),
+            Workspace::Uv => self.uv_bar(&mut left),
+            Workspace::Bake => {}
+            Workspace::Paint => self.paint_bar(&mut left),
+        }
+        let mut right = side(ui, egui::Layout::right_to_left(egui::Align::Center));
+        self.right_bar(&mut right);
+        let wide = [left.min_rect().width(), right.min_rect().width()];
+        if wide.iter().zip(self.bar_wide).any(|(a, b)| (a - b).abs() > 0.5) {
+            self.bar_wide = wide;
+            ui.request_repaint();
+        }
+    }
+
+    fn right_bar(&mut self, ui: &mut Ui) {
+        ui.add_space(6.0);
         if self.workspace == Workspace::Retopo {
-            self.symmetry(&mut own);
+            self.symmetry(ui);
             return;
         }
         if self.workspace == Workspace::Paint {
-            self.light_menu(&mut own);
+            self.light_menu(ui);
         }
-        let i = self.workspace as usize;
-        let all = [
-            (Split::Space, label("show.space")),
-            (Split::Both, label("show.split")),
-            (Split::Flat, label("show.flat")),
-        ];
-        if let Some(split) = segmented(&mut own, &all, self.split[i]) {
-            self.split[i] = split;
+        if icon_button(ui, "island", label("panel.map"), self.has_map, true).clicked() {
+            self.toggled.push(Panel::Map);
         }
         if self.workspace != Workspace::Uv
-            && icon_button(&mut own, "wire", &tip("show.quads", "Shift+Z"), self.wire, true).clicked()
+            && icon_button(ui, "wire", &tip("show.quads", "Shift+Z"), self.wire, true).clicked()
         {
             self.wire = !self.wire;
         }
         if self.workspace == Workspace::Paint {
-            own.add_space(4.0);
+            ui.add_space(4.0);
             for (k, letter) in ["Z", "Y", "X"].into_iter().enumerate() {
-                if chip(&mut own, letter, label("retopo.symmetry"), self.mirror[2 - k]).clicked() {
+                if chip(ui, letter, label("retopo.symmetry"), self.mirror[2 - k]).clicked() {
                     self.mirror[2 - k] = !self.mirror[2 - k];
                 }
             }

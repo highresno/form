@@ -68,6 +68,14 @@ pub fn menu_under<R>(r: &Response, stays: bool, add: impl FnOnce(&mut Ui) -> R) 
         .map(|r| r.inner)
 }
 
+/// What opens where he presses `r` with the right button.
+pub fn menu_on_right(r: &Response, add: impl FnOnce(&mut Ui)) {
+    Popup::context_menu(r).show(|ui| {
+        ui.set_width(tokens::MENU_WIDTH);
+        add(ui);
+    });
+}
+
 pub struct Pick<'a, T> {
     pub value: T,
     pub words: String,

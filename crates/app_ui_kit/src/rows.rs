@@ -125,8 +125,11 @@ pub fn list_row(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, row: &R
 /// A field to write a name in, in place of the words of a row. True when he is done.
 pub fn name_field(ui: &mut Ui, rect: Rect, words: &mut String) -> bool {
     ui.painter().rect(rect, tokens::RADIUS, tokens::SURFACE_SUNK, Stroke::new(1.0, tokens::ACCENT), StrokeKind::Inside);
-    let edit =
-        egui::TextEdit::singleline(words).frame(egui::Frame::NONE).font(Type::Label.font()).margin(vec2(4.0, 3.0));
+    let edit = egui::TextEdit::singleline(words)
+        .frame(egui::Frame::NONE)
+        .font(Type::Label.font())
+        .margin(vec2(4.0, 3.0))
+        .align(Align2::LEFT_CENTER);
     let r = ui.put(rect, edit);
     if !r.has_focus() && !r.lost_focus() {
         r.request_focus();

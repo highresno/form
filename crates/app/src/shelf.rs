@@ -144,9 +144,13 @@ enum Does {
 }
 
 impl App {
-    pub fn shelf(&mut self, ui: &mut Ui) {
-        let whole = ui.max_rect();
-        let bar = Rect::from_min_size(whole.min + vec2(8.0, 5.0), vec2(whole.width() - 16.0, tokens::CONTROL_SMALL));
+    /// `head`: beside the name of the panel.
+    pub fn shelf(&mut self, head: &mut Ui, ui: &mut Ui) {
+        let row = head.max_rect();
+        let bar = Rect::from_min_size(
+            pos2(row.min.x + 4.0, row.center().y - tokens::CONTROL_SMALL / 2.0),
+            vec2(row.width() - 12.0, tokens::CONTROL_SMALL),
+        );
         let mut all = vec![
             (Tab::Looks, label("shelf.looks")),
             (Tab::Materials, label("shelf.materials")),
@@ -159,12 +163,18 @@ impl App {
         if !self.engine.library.decals.is_empty() {
             all.push((Tab::Decals, label("shelf.decals")));
         }
-        let mut own = ui.new_child(egui::UiBuilder::new().max_rect(bar));
-        if let Some(tab) = segmented(&mut own, &all, self.shelf.tab) {
-            self.shelf.tab = tab;
+        let mut own = head.new_child(egui::UiBuilder::new().max_rect(bar));
+        own.style_mut().always_scroll_the_only_direction = true;
+        let hidden = egui::scroll_area::ScrollBarVisibility::AlwaysHidden;
+        ScrollArea::horizontal().id_salt("tabs").scroll_bar_visibility(hidden).show(&mut own, |ui| {
+            if let Some(tab) = segmented(ui, &all, self.shelf.tab) {
+                self.shelf.tab = tab;
+            }
+        });
+        if bar.width() > 640.0 {
+            self.coming(head, bar);
         }
-        self.coming(ui, bar);
-        let rest = Rect::from_min_max(pos2(whole.min.x, bar.max.y + 6.0), whole.max);
+        let rest = ui.max_rect().with_min_y(ui.max_rect().min.y + tokens::SPACE_2);
         let mut own = ui.new_child(egui::UiBuilder::new().max_rect(rest));
         let (mut chosen, mut put) = (None, None);
         let cards = self.cards(ui.ctx());
@@ -191,8 +201,9 @@ impl App {
                                 let tint = Color32::WHITE.gamma_multiply(0.8);
                                 ui.ctx().layer_painter(layer).image(id, Rect::from_center_size(at, size), uv, tint);
                             }
-                            let is_over =
-                                |at: &egui::Pos2| self.space_eye.as_ref().is_some_and(|e| e.rect.contains(*at));
+                            let is_over = |at: &egui::Pos2| {
+                                !rest.contains(*at) && self.space_eye.as_ref().is_some_and(|e| e.rect.contains(*at))
+                            };
                             if r.drag_stopped()
                                 && let Some(at) = at.filter(is_over)
                             {

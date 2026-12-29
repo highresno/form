@@ -2,7 +2,9 @@
 
 mod buttons;
 mod icons;
+pub mod landing;
 mod menu;
+pub mod panel;
 mod picker;
 mod rows;
 pub mod tokens;
@@ -10,7 +12,7 @@ mod values;
 
 pub use buttons::{button, chip, icon_button, icon_button_at, round, segmented, tab, tool_button, wide_button};
 pub use icons::{exists, icon};
-pub use menu::{Pick, dropdown, menu_heading, menu_row, menu_under, separator};
+pub use menu::{Pick, dropdown, menu_heading, menu_on_right, menu_row, menu_under, separator};
 pub use picker::{color_field, swatch};
 pub use rows::{Row, heading, line, list_row, name_field, note_line, plate, toggle, words};
 pub use values::{Did, Spec, value, value_small};
@@ -27,6 +29,11 @@ pub fn text(painter: &Painter, at: Pos2, align: Align2, words: &str, kind: Type,
     let wide = galley.size().x;
     painter.galley(rect.min, galley, color);
     wide
+}
+
+/// How wide the words are in one line.
+pub fn width(painter: &Painter, words: &str, kind: Type) -> f32 {
+    painter.layout_no_wrap(words.to_owned(), kind.font(), Color32::WHITE).size().x
 }
 
 pub fn tip(response: Response, words: &str) -> Response {

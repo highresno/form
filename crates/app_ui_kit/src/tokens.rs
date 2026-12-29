@@ -55,6 +55,16 @@ pub const ICON_LARGE: f32 = 18.0;
 pub const TOP_BAR: f32 = 40.0;
 pub const VIEW_BAR: f32 = 34.0;
 pub const AREA_GAP: f32 = 4.0;
+/// Width and height no panel goes under.
+pub const AREA_LEAST: [f32; 2] = [180.0, 84.0];
+/// The corner of a panel: drag in = split, out = join.
+pub const AREA_CORNER: f32 = 14.0;
+/// From here an edge jumps to where it fits.
+pub const AREA_SNAP: f32 = 14.0;
+/// A place to let a panel go.
+pub const TILE: f32 = 32.0;
+pub const LANDING: f32 = 0.1;
+pub const HOVER_LINE: f32 = 0.7;
 pub const LIST_WIDTH: f32 = 184.0;
 pub const SIDE_WIDTH: f32 = 228.0;
 pub const VALUE_WIDTH: f32 = 104.0;

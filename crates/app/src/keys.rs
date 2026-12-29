@@ -16,6 +16,7 @@ pub const LIST: &[(&str, &str)] = &[
     ("action.frame_all", "F F, or Home"),
     ("keys.wire", "Shift + Z"),
     ("keys.clean", "N"),
+    ("menu.maximize", "Tab"),
     ("keys.workspaces", "Alt + 1 2 3 4"),
     ("keys.brush_size", "Alt + right-drag"),
     ("keys.brush_hard", "Shift + right-drag"),
@@ -201,6 +202,9 @@ impl App {
         }
         if hit(SHIFT, Key::Z) {
             self.wire = !self.wire;
+        }
+        if hit(NONE, Key::Tab) {
+            self.docking.maximize_hot();
         }
         if hit(NONE, Key::N) {
             self.clean = !self.clean;

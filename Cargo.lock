@@ -234,6 +234,7 @@ name = "app"
 version = "0.2.0"
 dependencies = [
  "app_collection",
+ "app_docking",
  "app_engine",
  "app_labels",
  "app_mesh",
@@ -265,6 +266,16 @@ dependencies = [
  "serde_json",
  "tempfile",
  "zip",
+]
+
+[[package]]
+name = "app_docking"
+version = "0.2.0"
+dependencies = [
+ "app_labels",
+ "app_ui_kit",
+ "egui",
+ "serde",
 ]
 
 [[package]]

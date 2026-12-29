@@ -9,7 +9,7 @@ use app_engine::{Around, Channel, Engine, Gpu, Line};
 use app_labels::label;
 use app_project::{Project, Store};
 use app_ui_kit::tokens::{self, Type};
-use app_ui_kit::{Did, area, button, plate, text};
+use app_ui_kit::{Did, button, plate, text};
 use egui::{Align2, Rect, Ui, pos2, vec2};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -43,13 +43,6 @@ pub enum Show {
     Source,
     Both,
     Quads,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Split {
-    Space,
-    Both,
-    Flat,
 }
 
 /// What is open.
@@ -99,7 +92,19 @@ pub struct App {
     pub chosen: Chosen,
     pub show: Show,
     pub show_parts: bool,
-    pub split: [Split; 4],
+    pub docking: app_docking::Docking,
+    /// Panels he wants to see, or not any more.
+    pub toggled: Vec<app_docking::Panel>,
+    pub wanted: Option<app_docking::Panel>,
+    /// Where the canvas is, when it is seen, and whether the flat map is.
+    pub canvas: Option<Rect>,
+    pub has_map: bool,
+    /// As it lies on the disk.
+    pub kept_layouts: String,
+    /// The layout is getting a name.
+    pub layout_name: Option<String>,
+    /// How much room the two sides of the bar over the canvas took.
+    pub bar_wide: [f32; 2],
     pub checker: bool,
     pub wire: bool,
     /// What is seen when painting, None is the finished material.
@@ -187,7 +192,14 @@ impl App {
             chosen: Chosen::default(),
             show: Show::Quads,
             show_parts: false,
-            split: [Split::Space, Split::Both, Split::Space, Split::Space],
+            docking: crate::layout::read(),
+            toggled: Vec::new(),
+            wanted: None,
+            canvas: None,
+            has_map: false,
+            kept_layouts: String::new(),
+            layout_name: None,
+            bar_wide: [0.0; 2],
             checker: true,
             wire: false,
             channel: None,
@@ -674,36 +686,15 @@ impl eframe::App for App {
             self.ask_about_changes(ui);
             return;
         }
-        let side = Rect::from_min_max(pos2(rest.max.x - tokens::SIDE_WIDTH, rest.min.y), rest.max);
-        let list = Rect::from_min_max(
-            pos2(side.min.x - gap - tokens::LIST_WIDTH, rest.min.y),
-            pos2(side.min.x - gap, rest.max.y),
-        );
-        let mut view = Rect::from_min_max(rest.min, pos2(list.min.x - gap, rest.max.y));
-        if self.workspace == Workspace::Paint {
-            let shelf = Rect::from_min_max(pos2(view.min.x, view.max.y - tokens::SHELF), view.max);
-            view.max.y = shelf.min.y - gap;
-            area(ui, shelf);
-            self.shelf(&mut inside(ui, shelf, "shelf"));
-        }
-        area(ui, list);
-        area(ui, side);
-        let (mut list, mut side) = (inside(ui, list, "list"), inside(ui, side, "side"));
-        match self.workspace {
-            Workspace::Retopo => self.retopo_panels(&mut list, &mut side),
-            Workspace::Uv => self.uv_panels(&mut list, &mut side),
-            Workspace::Bake => self.bake_panels(&mut list, &mut side),
-            Workspace::Paint => self.paint_panels(&mut list, &mut side),
-        }
-        area(ui, view);
-        self.view(&mut inside(ui, view, "view"));
-        self.note(ui, view);
+        self.panels(ui, rest);
+        self.note(ui, self.canvas.unwrap_or(rest));
         self.ask_about_changes(ui);
     }
 
     fn on_exit(&mut self) {
         self.updates.close();
         self.settings.write();
+        self.keep_layouts();
     }
 }
 

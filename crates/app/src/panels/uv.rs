@@ -5,21 +5,15 @@ use super::scroll;
 use crate::app::App;
 use app_labels::label;
 use app_project::Project;
-use app_ui_kit::{Row, Spec, heading, icon_button_at, line, list_row, note_line, value};
+use app_ui_kit::{Row, Spec, heading, icon_button_at, list_row, note_line, value};
 use egui::Ui;
 
 impl App {
-    pub fn uv_panels(&mut self, list: &mut Ui, side: &mut Ui) {
-        let Some(project) = self.project() else { return };
-        scroll(list, "uv list", |ui| self.island_list(ui));
-        scroll(side, "uv side", |ui| {
-            self.island_values(ui, &project);
-            self.uv_values(ui, &project);
-        });
+    pub fn island_list(&mut self, ui: &mut Ui) {
+        scroll(ui, "uv list", |ui| self.islands(ui));
     }
 
-    fn island_list(&mut self, ui: &mut Ui) {
-        line(ui, label("uv.islands"));
+    fn islands(&mut self, ui: &mut Ui) {
         let now = self.island_now();
         let Some(s) = self.doc.as_ref().and_then(|d| d.shaped.as_ref()) else { return };
         let mut chosen = None;
@@ -41,7 +35,7 @@ impl App {
         }
     }
 
-    fn island_values(&mut self, ui: &mut Ui, project: &Project) {
+    pub fn island_values(&mut self, ui: &mut Ui, project: &Project) {
         let (Some(at), Some(island)) = (self.chosen.island, self.island_now()) else { return };
         let head = heading(ui, &format!("{} {}", label("uv.island"), island + 1));
         let Some(d) = &mut self.doc else { return };
@@ -73,7 +67,7 @@ impl App {
         ui.add_space(8.0);
     }
 
-    fn uv_values(&mut self, ui: &mut Ui, project: &Project) {
+    pub fn uv_values(&mut self, ui: &mut Ui, project: &Project) {
         let head = heading(ui, label("uv.settings"));
         let [back] = ends(head);
         let any = !project.uv.marks.is_empty() || !project.uv.places.is_empty();

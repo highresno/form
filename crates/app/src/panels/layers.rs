@@ -6,7 +6,7 @@ use crate::app::App;
 use app_labels::{find, label, of};
 use app_project::{FilterKind, Layer, LayerKind, Project};
 use app_ui_kit::tokens;
-use app_ui_kit::{Row, heading, icon, icon_button_at, list_row, menu_heading, menu_row, menu_under, name_field};
+use app_ui_kit::{Row, icon, icon_button_at, list_row, menu_heading, menu_row, menu_under, name_field};
 use egui::{Color32, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 
 const TALL: f32 = 38.0;
@@ -21,24 +21,23 @@ pub fn name_of(layer: &Layer) -> String {
 }
 
 impl App {
-    pub fn paint_panels(&mut self, list: &mut Ui, side: &mut Ui) {
-        let Some(project) = self.project() else { return };
-        // After undo the layer may be gone.
+    /// After undo the layer may be gone.
+    pub fn choose_a_layer(&mut self, project: &Project) {
         if self.chosen.layer.is_none_or(|id| project.layer(id).is_none()) {
             self.chosen.layer = project.layers.last().map(|l| l.id);
         }
-        self.layer_head(list, &project);
-        scroll(list, "layer list", |ui| self.layer_list(ui, &project));
+    }
+
+    pub fn layer_side(&mut self, ui: &mut Ui, project: &Project) {
         let Some(layer) = self.chosen.layer.and_then(|id| project.layer(id)).cloned() else { return };
         egui::ScrollArea::vertical()
             .id_salt(("layer side", layer.id))
             .auto_shrink([false, false])
-            .show(side, |ui| self.layer_values(ui, &layer));
+            .show(ui, |ui| self.layer_values(ui, &layer));
     }
 
-    fn layer_head(&mut self, ui: &mut Ui, project: &Project) {
-        let head = heading(ui, label("layer.layers"));
-        let [bin, copy, add] = ends(head);
+    pub fn layer_head(&mut self, ui: &mut Ui, project: &Project) {
+        let [bin, copy, add] = ends(ui.max_rect());
         let r = icon_button_at(ui, add, "plus", label("action.add"), false, true);
         let mut new = None;
         menu_under(&r, false, |ui| {
@@ -80,7 +79,11 @@ impl App {
         self.chosen.open = [None; 3];
     }
 
-    fn layer_list(&mut self, ui: &mut Ui, project: &Project) {
+    pub fn layer_list(&mut self, ui: &mut Ui, project: &Project) {
+        scroll(ui, "layer list", |ui| self.layers(ui, project));
+    }
+
+    fn layers(&mut self, ui: &mut Ui, project: &Project) {
         let top = ui.cursor().min.y;
         let count = project.layers.len();
         let mut moved = None;

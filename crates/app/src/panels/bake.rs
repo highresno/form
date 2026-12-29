@@ -4,9 +4,9 @@ use super::scroll;
 use crate::app::App;
 use app_engine::Channel;
 use app_labels::label;
-use app_project::Bake;
+use app_project::{Bake, Project};
 use app_ui_kit::tokens;
-use app_ui_kit::{Pick, Row, Spec, button, dropdown, heading, line, list_row, toggle, value, words};
+use app_ui_kit::{Pick, Row, Spec, button, dropdown, heading, list_row, toggle, value, words};
 use egui::Ui;
 
 const MAPS: [(Channel, &str); 6] = [
@@ -26,17 +26,20 @@ fn sizes(ui: &mut Ui, code: &str, all: &[u32], now: u32) -> Option<u32> {
 }
 
 impl App {
-    pub fn bake_panels(&mut self, list: &mut Ui, side: &mut Ui) {
-        let Some(project) = self.project() else { return };
-        line(list, label("bake.maps"));
-        for (channel, code) in MAPS {
-            let row =
-                Row { icon: Some("bake"), words: label(code), on: self.map == channel, tall: 32.0, ..Row::default() };
-            if list_row(list, code, &row).clicked() {
-                self.map = channel;
+    pub fn map_list(&mut self, ui: &mut Ui) {
+        scroll(ui, "bake list", |ui| {
+            for (channel, code) in MAPS {
+                let on = self.map == channel;
+                let row = Row { icon: Some("bake"), words: label(code), on, tall: 32.0, ..Row::default() };
+                if list_row(ui, code, &row).clicked() {
+                    self.map = channel;
+                }
             }
-        }
-        scroll(side, "bake side", |ui| {
+        });
+    }
+
+    pub fn bake_values(&mut self, ui: &mut Ui, project: &Project) {
+        scroll(ui, "bake side", |ui| {
             heading(ui, label("bake.settings"));
             let (now, start) = (&project.bake, Bake::default());
             if let Some(size) = sizes(ui, "bake.size", &[512, 1024, 2048, 4096], now.size) {
