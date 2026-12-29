@@ -36,7 +36,8 @@ kinds! {
     FilterKind {
         Blur = "blur", Sharpen = "sharpen", Levels = "levels", Hsl = "hsl", GradientMap = "gradient_map",
         Posterize = "posterize", Noise = "noise", Warp = "warp", DirectionalBlur = "directional_blur",
-        SlopeBlur = "slope_blur", Dilate = "dilate", Emboss = "emboss",
+        SlopeBlur = "slope_blur", Dilate = "dilate", Emboss = "emboss", HistogramScan = "histogram_scan",
+        Contrast = "contrast", Kuwahara = "kuwahara",
     }
 }
 kinds! {
@@ -44,6 +45,8 @@ kinds! {
         None = "none", Grain = "grain", Brushed = "brushed", Cells = "cells", Weave = "weave", Wood = "wood",
         Hammered = "hammered", Checker = "checker", Stripes = "stripes", Dots = "dots", Bricks = "bricks",
         Hexagons = "hexagons", Leather = "leather", Marble = "marble", Diamond = "diamond_plate", Carbon = "carbon",
+        Clouds = "clouds", Voronoi = "voronoi", Pores = "pores", Grunge = "grunge", Streaks = "streaks", Tiles = "tiles",
+        Twill = "twill", Chips = "chips", Splatter = "splatter",
     }
 }
 
@@ -66,6 +69,10 @@ impl PatternKind {
             Self::Marble => 3.0,
             Self::Diamond => 26.0,
             Self::Carbon => 60.0,
+            Self::Clouds | Self::Grunge => 4.0,
+            Self::Voronoi => 30.0,
+            Self::Pores | Self::Twill => 20.0,
+            Self::Streaks | Self::Tiles | Self::Chips | Self::Splatter => 8.0,
         }
     }
 }
@@ -111,6 +118,9 @@ impl FilterKind {
             Self::SlopeBlur => const { &[value("amount", 0.0, 1.0, 0.4), SCALE] },
             Self::Dilate => const { &[value("size", -1.0, 1.0, 0.3)] },
             Self::Emboss => const { &[AMOUNT, value("angle", 0.0, 360.0, 135.0)] },
+            Self::HistogramScan => const { &[value("position", 0.0, 1.0, 0.5), value("contrast", 0.0, 1.0, 0.5)] },
+            Self::Contrast => const { &[value("contrast", -1.0, 1.0, 0.3), value("brightness", -1.0, 1.0, 0.0)] },
+            Self::Kuwahara => const { &[RADIUS, value("sharpness", 0.0, 1.0, 0.6)] },
         }
     }
 
@@ -222,6 +232,20 @@ pub enum StrokeTo {
     Mask,
 }
 
+/// A picture the brush stamps along its way.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tip {
+    /// Where it lies in the library.
+    pub picture: String,
+    /// From one stamp to the next, as part of the radius.
+    pub spacing: f32,
+    /// How much every stamp differs: size, turn, place.
+    pub jitter: [f32; 3],
+    /// Turns with the stroke.
+    pub follow: bool,
+}
+
 /// A stroke of the brush, on the surface itself, so that it stays when the map or the quads change.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -234,6 +258,7 @@ pub struct Stroke {
     pub flow: f32,
     /// How grainy the brush is.
     pub grain: f32,
+    pub tip: Option<Tip>,
     pub seed: u32,
     /// Every point with the pressure there. Below zero: the brush was lifted before it.
     pub points: Vec<[f32; 4]>,

@@ -21,6 +21,19 @@ fn color(v: &Value) -> Option<[f32; 3]> {
     Some([n >> 16 & 255, n >> 8 & 255, n & 255].map(|x| x as f32 / 255.0))
 }
 
+/// The kind of a pattern and how many there are across: what the recipe wanted if we have it, else its second choice.
+fn pattern(v: &Value) -> Option<(PatternKind, f32)> {
+    let find = |code: &str| match code {
+        "noise" | "perlin" => Some(PatternKind::Grain),
+        "droplets" => Some(PatternKind::Splatter),
+        "halftone_dots" => Some(PatternKind::Dots),
+        code => PatternKind::of(code),
+    };
+    let wanted = &v["wanted"];
+    let own = |v: &Value| find(v["kind"].as_str()?).map(|k| (k, number(v, "scale", k.tiles())));
+    own(wanted).or_else(|| own(v))
+}
+
 fn layer(v: &Value, unknown: &mut Vec<String>) -> Layer {
     let d = Layer::default();
     let channels = v["channels"].as_array().map(|list| {
@@ -46,16 +59,20 @@ fn layer(v: &Value, unknown: &mut Vec<String>) -> Layer {
     };
     let p = &v["pattern"];
     if let Some(code) = p["kind"].as_str() {
-        match PatternKind::of(code) {
-            Some(kind) => {
+        match pattern(p) {
+            Some((kind, tiles)) => {
                 out.pattern.kind = kind;
                 // Recipes count across the model, we count from what is usual for the kind.
-                out.pattern.scale = number(p, "scale", kind.tiles()) / kind.tiles();
+                out.pattern.scale = tiles / kind.tiles();
                 out.pattern.amount = number(p, "amount", 0.5);
                 out.pattern.relief = number(&p["values"], "relief", 0.0);
                 out.pattern.seed = number(p, "seed", 1.0) as u32;
                 let colors: Vec<_> = p["colors"].as_array().into_iter().flatten().filter_map(color).collect();
                 out.pattern.color = colors.last().copied().unwrap_or(out.color.map(|c| c * 0.6));
+                // All of the pattern: then it goes from its first colour, not from that of the layer.
+                if let ([first, _, ..], true) = (colors.as_slice(), out.pattern.amount > 0.99) {
+                    out.color = *first;
+                }
             }
             None => unknown.push(format!("pattern {code}")),
         }
@@ -63,7 +80,7 @@ fn layer(v: &Value, unknown: &mut Vec<String>) -> Layer {
     for (i, name) in ["roughness", "metallic", "height"].iter().enumerate() {
         let p = &v["channel_patterns"][name];
         let Some(code) = p["kind"].as_str() else { continue };
-        let Some(kind) = PatternKind::of(code) else {
+        let Some((kind, tiles)) = pattern(p) else {
             unknown.push(format!("pattern {code}"));
             continue;
         };
@@ -71,7 +88,7 @@ fn layer(v: &Value, unknown: &mut Vec<String>) -> Layer {
         out.more_patterns.push(MorePattern {
             channel: i as u8 + 1,
             kind,
-            scale: number(p, "scale", kind.tiles()) / kind.tiles(),
+            scale: tiles / kind.tiles(),
             seed: number(p, "seed", 1.0) as u32,
             range: [end(0, 0.0), end(1, 1.0)],
         });
@@ -81,6 +98,10 @@ fn layer(v: &Value, unknown: &mut Vec<String>) -> Layer {
         let code = m["kind"].as_str().unwrap_or("");
         let Some(kind) = MaskKind::of(code) else {
             unknown.push(format!("mask {code}"));
+            // Without the mask that holds it back, the layer would cover everything.
+            if out.masks.is_empty() || !matches!(m["mode"].as_str(), Some("add" | "max" | "subtract")) {
+                out.on = false;
+            }
             continue;
         };
         let d = Mask::default();
@@ -93,7 +114,10 @@ fn layer(v: &Value, unknown: &mut Vec<String>) -> Layer {
             seed: number(m, "seed", 1.0) as u32,
             mode: m["mode"].as_str().and_then(MaskMode::of).unwrap_or_default(),
             invert: m["invert"].as_bool().unwrap_or(false),
-            pattern: m["values"]["pattern"].as_str().and_then(PatternKind::of).unwrap_or(d.pattern),
+            pattern: ["wanted", "pattern"]
+                .iter()
+                .find_map(|k| m["values"][k].as_str().and_then(PatternKind::of))
+                .unwrap_or(d.pattern),
             picture: m["library"].as_str().map(str::to_owned),
             ..d
         });

@@ -183,6 +183,53 @@ fn change(at: vec2f, is_mask: bool) -> Px {
             o.a = vec4f(c * own.a.a, own.a.a);
             o.b.z = own.b.z + g * v.x;
         }
+        case 12u, 13u: {
+            let c = select(plain(own.a), own.a.rgb, is_mask);
+            var x = c;
+            if (kind == 12u) {
+                // A window that slides through the greys. In the middle and without contrast nothing changes.
+                let half = max(.5 * (1. - v.y), .004);
+                let mid = mix(1. + half, -half, v.x);
+                x = (c - (mid - half)) / (2. * half);
+            } else {
+                let k = select(1. + v.x, 1. / (1. - v.x * .95), v.x > 0.);
+                x = (c - .5) * k + .5 + v.y;
+            }
+            x = clamp(x, vec3f(0.), vec3f(1.));
+            if (is_mask) { o.a = vec4f(x.x); } else { o.a = vec4f(x * own.a.a, own.a.a); }
+        }
+        case 14u: {
+            // Eight slices around the place. The calmest of them decide, so that edges stay and the rest flows together.
+            let world = v.x * v.x * .16;
+            let reach = world / u.pixel;
+            if (reach < 1.) { break; }
+            var sum = Px(vec4f(0.), vec4f(0.));
+            var all = 0.;
+            for (var k = 0; k < 8; k++) {
+                var part = own;
+                var n = 1.;
+                var g = grey(plain(own.a));
+                var g2 = g * g;
+                for (var i = 0; i < 5; i++) {
+                    let a = (f32(k) + (f32(i % 3) - 1.) * .3) * .785398;
+                    let q = at + vec2f(cos(a), sin(a)) * reach * (f32(i) + 1.) * .2;
+                    if (belongs(q, P, world * 1.6 + u.pixel * 4.) < .5) { continue; }
+                    let x = load(vec2i(q));
+                    let l = grey(plain(x.a));
+                    part.a += x.a;
+                    part.b += x.b;
+                    g += l;
+                    g2 += l * l;
+                    n += 1.;
+                }
+                let spread = max(g2 / n - g * g / (n * n), 0.);
+                let w = 1. / (1e-5 + pow(spread * 60., 1. + v.y * 3.));
+                sum.a += part.a / n * w;
+                sum.b += part.b / n * w;
+                all += w;
+            }
+            o = Px(sum.a / all, sum.b / all);
+        }
         default: {}
     }
     return mixed(own, o, u.opacity);

@@ -2,7 +2,7 @@
 
 use crate::Tex;
 use crate::gpu::{Give, Gpu, Pass};
-use app_project::{Preset, read_recipe};
+use app_project::{Preset, Tip, read_recipe};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -15,6 +15,8 @@ pub struct Pictures {
     pub normal: Tex,
     /// Roughness, metal, height, shade.
     pub matter: Tex,
+    /// How deep the height goes, as part of the width of one tile.
+    pub depth: f32,
 }
 
 /// Something in the library.
@@ -32,6 +34,7 @@ pub struct Library {
     pub materials: Vec<Entry>,
     pub masks: Vec<Entry>,
     pub around: Vec<Entry>,
+    pub brushes: Vec<(Entry, Tip, f32)>,
     /// Recipes by the folder they lie in.
     pub recipes: Vec<(String, Entry, Preset)>,
     /// None: it could not be read, and is not tried again.
@@ -78,6 +81,18 @@ impl Library {
         for file in list(&root.join("environments")).iter().filter(|p| p.extension().is_some_and(|e| e == "hdr")) {
             let about = json(&file.with_extension("json")).unwrap_or(Value::Null);
             out.around.push(entry(file, &about, "environment"));
+        }
+        for file in list(&root.join("brushes")).iter().filter(|p| p.extension().is_some_and(|e| e == "png")) {
+            let about = json(&file.with_extension("json")).unwrap_or(Value::Null);
+            let of = |name: &str, otherwise: f64| about[name].as_f64().unwrap_or(otherwise) as f32;
+            let entry = entry(file, &about, "brush");
+            let tip = Tip {
+                picture: entry.path.clone(),
+                spacing: of("spacing", 0.2).max(0.02),
+                jitter: [of("jitter_size", 0.0), of("jitter_angle", 0.0), of("jitter_position", 0.0)],
+                follow: about["follow_path"].as_bool().unwrap_or(false),
+            };
+            out.brushes.push((entry, tip, of("flow", 1.0)));
         }
         for kind in list(&root.join("recipes")).iter().filter(|p| p.is_dir()) {
             for file in list(kind).iter().filter(|p| p.extension().is_some_and(|e| e == "json")) {
@@ -145,6 +160,7 @@ fn load(gpu: &Gpu, smaller: &HashMap<F, Pass>, smooth: &wgpu::Sampler, path: &Pa
             color: make(mask.width(), mask.height(), &mask),
             normal: dot([128, 128, 255, 255]),
             matter: dot([128, 0, 128, 255]),
+            depth: 0.0,
         });
     }
     let color = picture(path, "color")?.to_rgba8();
@@ -158,11 +174,19 @@ fn load(gpu: &Gpu, smaller: &HashMap<F, Pass>, smooth: &wgpu::Sampler, path: &Pa
         })
     };
     let [rough, metal, height, shade] = ["roughness", "metallic", "height", "ao"].map(one);
-    let metal_all = json(&path.join("material.json")).and_then(|j| j["metallic"].as_f64()).unwrap_or(0.0);
+    let about = json(&path.join("material.json")).unwrap_or(Value::Null);
+    let all = |name: &str, otherwise: f64| about[name].as_f64().unwrap_or(otherwise);
+    let (rough_all, metal_all) = (all("roughness", 0.5), all("metallic", 0.0));
+    let depth = (all("height_m", 0.005) / all("size_m", 1.0).max(0.001)) as f32;
     let mut matter = vec![0u8; (w * h * 4) as usize];
     for (i, p) in matter.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let of = |t: &Option<image::GrayImage>, otherwise: u8| t.as_ref().map_or(otherwise, |t| t.as_raw()[i]);
-        p.copy_from_slice(&[of(&rough, 128), of(&metal, (metal_all * 255.0) as u8), of(&height, 128), of(&shade, 255)]);
+        p.copy_from_slice(&[
+            of(&rough, (rough_all * 255.0) as u8),
+            of(&metal, (metal_all * 255.0) as u8),
+            of(&height, 128),
+            of(&shade, 255),
+        ]);
     }
     let normal = match picture(path, "normal") {
         Some(n) => {
@@ -171,7 +195,7 @@ fn load(gpu: &Gpu, smaller: &HashMap<F, Pass>, smooth: &wgpu::Sampler, path: &Pa
         }
         None => dot([128, 128, 255, 255]),
     };
-    Some(Pictures { color: make(w, h, &color), normal, matter: make(w, h, &matter) })
+    Some(Pictures { color: make(w, h, &color), normal, matter: make(w, h, &matter), depth })
 }
 
 /// Fills the smaller versions of a picture from the largest.

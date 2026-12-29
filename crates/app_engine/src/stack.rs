@@ -108,6 +108,8 @@ impl Engine {
         let p = &l.pattern;
         let tiles = l.picture_scale.max(0.01) * 2.0;
         let level = pictures.map_or(0.0, |p| self.level(&p.color, tiles));
+        // A height of one is a hundredth of the model. A tile is a `tiles` part of it.
+        let relief = pictures.map_or(0.0, |p| p.depth * 100.0 / tiles);
         let mut n = [0.0; 52];
         n[..3].copy_from_slice(&l.color);
         n[3] = l.kind.number() as f32;
@@ -124,7 +126,7 @@ impl Engine {
                 n[at..at + 4].copy_from_slice(&[kind, more.scale * more.kind.tiles(), more.range[0], more.range[1]]);
             }
         }
-        n[36..40].copy_from_slice(&[tiles, level, yes(pictures.is_some()), yes(l.channels[3])]);
+        n[36..40].copy_from_slice(&[tiles, level, yes(pictures.is_some()), relief]);
         n[40..44].copy_from_slice(&[l.blend.number() as f32, yes(first), z[0], z[1]]);
         n[44..46].copy_from_slice(&[yes(l.mask_invert), maps_pixel]);
         n
@@ -192,6 +194,11 @@ impl Engine {
                 .filter(|_| m.kind == MaskKind::Library)
                 .and_then(|p| self.library.pictures(&self.gpu, &self.p.smaller, &self.smooth, p));
             if m.kind == MaskKind::Library && picture.is_none() {
+                // The picture is gone. What it held back stays away.
+                if m.mode == MaskMode::Multiply {
+                    now = self.black.clone();
+                    is_first = false;
+                }
                 continue;
             }
             if is_first && matches!(m.mode, MaskMode::Add | MaskMode::Max) {

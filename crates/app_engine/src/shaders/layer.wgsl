@@ -69,6 +69,8 @@ fn lay(t: texture_2d<f32>, P: vec3f, N: vec3f, tiles: f32, level: f32, is_normal
     var rough = u.matter.x;
     var metal = u.matter.y;
     var high = u.matter.z;
+    // The height of a picture is in its normals already. It is kept beside, so that it does not count twice.
+    var known = 0.;
     var bend = vec3f(0.);
     if (kind == 1u) {
         let own = textureLoad(a0, p, 0);
@@ -81,7 +83,8 @@ fn lay(t: texture_2d<f32>, P: vec3f, N: vec3f, tiles: f32, level: f32, is_normal
         let r = lay(p2, P, N, u.picture.x, u.picture.y, false).v;
         rough = clamp(r.x + (rough - .5), 0., 1.);
         metal = max(r.y, metal);
-        high += (r.z - .5) * u.picture.w;
+        known = (r.z - .5) * u.picture.w;
+        high += known;
         bend = lay(p1, P, N, u.picture.x, u.picture.y, true).bend;
     }
     let pk = u32(u.pattern.x);
@@ -106,7 +109,7 @@ fn lay(t: texture_2d<f32>, P: vec3f, N: vec3f, tiles: f32, level: f32, is_normal
     c = clamp(c * (1. + v * vary * 1.6 + v2 * vary * .6) + v * vary * .08, vec3f(0.), vec3f(1.));
     rough = clamp(rough + v2 * grain * 1.2 + v * grain * .6, 0., 1.);
     high += v2 * grain * .35;
-    return Out(vec4f(c * cover, cover), vec4f(rough, metal, high, 1.), vec4f(bend * .5 + .5, 1.));
+    return Out(vec4f(c * cover, cover), vec4f(rough, metal, high, known), vec4f(bend * .5 + .5, 1.));
 }
 
 /// One more thing on the mask.
@@ -160,7 +163,7 @@ fn blend(k: u32, b: vec3f, s: vec3f) -> vec3f {
 }
 @fragment fn put(s: Screen) -> Out {
     let p = vec2i(s.at.xy);
-    if (u.more.y > .5) { return Out(vec4f(.62, .62, .64, 1.), vec4f(.55, 0., 0., 1.), vec4f(.5, .5, .5, 1.)); }
+    if (u.more.y > .5) { return Out(vec4f(.62, .62, .64, 1.), vec4f(.55, 0., 0., 0.), vec4f(.5, .5, .5, 1.)); }
     var o = Out(textureLoad(c0, p, 0), textureLoad(c1, p, 0), textureLoad(c2, p, 0));
     let own = textureLoad(a0, p, 0);
     let b = textureLoad(a1, p, 0);
@@ -173,13 +176,18 @@ fn blend(k: u32, b: vec3f, s: vec3f) -> vec3f {
     if (u.channels.y > .5) { o.b.x = mix(o.b.x, b.x, a); }
     if (u.channels.z > .5) { o.b.y = mix(o.b.y, b.y, a); }
     if (u.channels.w > .5) {
-        if (is_adjust) { o.b.z = mix(o.b.z, b.z, a); } else { o.b.z += b.z * a; }
+        if (is_adjust) { o.b.z = mix(o.b.z, b.z, a); o.b.w = mix(o.b.w, b.w, a); } else { o.b.z += b.z * a; o.b.w += b.w * a; }
         o.c = vec4f(mix(o.c.rgb, n.rgb, a * n.a), 1.);
     }
     if (!is_adjust) { o.b.z += u.effects.z * smoothstep(0., .9, g) * u.matter.w; }
     return o;
 }
 
+/// The height that no normal tells of yet, in the size of the model.
+fn own_height(p: vec2i) -> f32 {
+    let b = textureLoad(c1, p, 0);
+    return (b.z - b.w) * .02;
+}
 /// The finished maps: colour; roughness, metal, shade, height; the normal in the world of the model.
 @fragment fn finish(s: Screen) -> Out {
     let p = vec2i(s.at.xy);
@@ -199,8 +207,8 @@ fn blend(k: u32, b: vec3f, s: vec3f) -> vec3f {
         let far = u.flags.y * 8.;
         let same = all(vec4f(pr.w, pl.w, pd.w, pt.w) == vec4f(place.w));
         if (same && length(U) < far && length(V) < far) {
-            let hu = (textureLoad(c1, r, 0).z - textureLoad(c1, l, 0).z) * .02;
-            let hv = (textureLoad(c1, d, 0).z - textureLoad(c1, t, 0).z) * .02;
+            let hu = own_height(r) - own_height(l);
+            let hv = own_height(d) - own_height(t);
             let x = cross(V, N);
             let y = cross(N, U);
             let det = dot(U, x);

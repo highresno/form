@@ -1,8 +1,9 @@
 //! Strokes. The project has them as lines on the surface; here they become pictures in the flat map.
 
 use crate::gpu::{Give, target};
-use crate::{Engine, Tex};
-use app_project::{Project, Stroke, StrokeTo};
+use crate::{Engine, Pictures, Tex};
+use app_project::{Project, Stroke, StrokeTo, Tip};
+use glam::Vec3;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use wgpu::TextureFormat as F;
@@ -48,7 +49,66 @@ fn mirrors(stroke: &Stroke) -> Vec<[f32; 4]> {
     all
 }
 
+fn random(seed: u32, i: usize) -> f32 {
+    let mut x = seed.wrapping_mul(0x9e37_79b9) ^ (i as u32).wrapping_mul(0x85eb_ca6b);
+    x = (x ^ x >> 15).wrapping_mul(0x2c1b_3c6d);
+    x = (x ^ x >> 12).wrapping_mul(0x297a_2d39);
+    ((x ^ x >> 15) & 0xff_ffff) as f32 / 16_777_216.0
+}
+
+/// Where the picture of the brush is put along the stroke: place and size, then what is up and how far it is turned.
+/// More points only add stamps at the end, once there are two.
+fn stamps(points: &[[f32; 4]], radius: f32, tip: &Tip, side: Vec3, seed: u32) -> Vec<[f32; 4]> {
+    let mut out: Vec<[f32; 4]> = Vec::new();
+    let at = |p: &[f32; 4]| Vec3::new(p[0], p[1], p[2]);
+    let up = if side.z.abs() > 0.9 { Vec3::Y } else { Vec3::Z };
+    let mut put = |place: Vec3, press: f32, way: Vec3| {
+        let n = out.len() * 2;
+        let chance = |k: usize| random(seed, n + k * 7919) * 2.0 - 1.0;
+        let [size, turn, off] = tip.jitter;
+        // The picture lies along the stroke, so what is up in it points across.
+        let across = if side == Vec3::ZERO { up } else { side.cross(way) };
+        let up = if tip.follow && way != Vec3::ZERO && across.length() > 1e-6 { across.normalize() } else { up };
+        let other = up.cross(side).normalize_or(Vec3::X);
+        let place = place + (up * chance(3) + other * chance(4)) * off * radius;
+        let radius = radius * press.max(0.05) * (1.0 - size.min(0.95) * chance(1).abs());
+        out.push(place.extend(radius).into());
+        out.push(up.extend(chance(2) * turn * std::f32::consts::PI).into());
+    };
+    let Some(first) = points.first() else { return out };
+    let way = |i: usize| points.get(i + 1).map_or(Vec3::ZERO, |b| (at(b) - at(&points[i])).normalize_or_zero());
+    put(at(first), first[3].abs(), way(0));
+    let step = tip.spacing.max(0.02) * radius;
+    let mut left = step;
+    let mut last = at(first);
+    for (i, two) in points.windows(2).enumerate() {
+        let (a, b) = (at(&two[0]), at(&two[1]));
+        if two[1][3] < 0.0 {
+            put(b, -two[1][3], way(i + 1).normalize_or(b - last));
+            (left, last) = (step, b);
+            continue;
+        }
+        let long = a.distance(b);
+        let mut along = left;
+        while along <= long {
+            let t = along / long;
+            let place = a.lerp(b, t);
+            put(place, two[0][3].abs() + (two[1][3] - two[0][3].abs()) * t, (place - last).normalize_or_zero());
+            last = place;
+            along += step;
+        }
+        left = along - long;
+    }
+    out
+}
+
 impl Engine {
+    /// The picture of the brush, if it has one that can be read.
+    fn tip(&mut self, stroke: &Stroke) -> Option<Arc<Pictures>> {
+        let path = &stroke.tip.as_ref()?.picture;
+        self.library.pictures(&self.gpu, &self.p.smaller, &self.smooth, path)
+    }
+
     fn blank(&self, to: StrokeTo, hidden_first: bool) -> Tex {
         let n = self.maps.as_ref().map_or(1, |m| m.size);
         let (format, value) = match to {
@@ -63,30 +123,37 @@ impl Engine {
     }
 
     /// Adds the points from `from` on to how much the stroke covers.
-    fn cover(&self, cover: &Tex, stroke: &Stroke, from: usize, clear: bool) {
+    fn cover(&self, cover: &Tex, stroke: &Stroke, tip: Option<&Pictures>, from: usize, clear: bool) {
         let (Some(maps), Some(ground)) = (&self.maps, &self.ground) else { return };
         let fit = ground.fit;
-        let points: Vec<[f32; 4]> =
-            stroke.points.iter().map(|p| fit.point(glam::Vec3::new(p[0], p[1], p[2])).extend(p[3]).into()).collect();
+        let fitted = |points: &[[f32; 4]]| -> Vec<[f32; 4]> {
+            points.iter().map(|p| fit.point(glam::Vec3::new(p[0], p[1], p[2])).extend(p[3]).into()).collect()
+        };
+        let mut points = fitted(&stroke.points);
+        let radius = stroke.radius * fit.scale;
+        // The first stamp turns when the second point comes, so a short stroke is done all over.
+        let (mut from, clear) = if tip.is_some() && from <= 2 { (0, true) } else { (from, clear) };
+        if let (Some(kind), Some(_)) = (&stroke.tip, tip) {
+            from = if from == 0 { 0 } else { stamps(&points[..from], radius, kind, stroke.side, stroke.seed).len() };
+            points = stamps(&points, radius, kind, stroke.side, stroke.seed);
+        }
+        let level = tip.map_or(0.0, |t| (t.color.size()[0] as f32 * maps.pixel / (2.0 * radius)).max(1.0).log2());
         let mut e = self.gpu.begin();
         if clear {
             drop(target(&mut e, &[&cover.view], Some(wgpu::Color::TRANSPARENT), None));
         }
-        let mut at = from.saturating_sub(1);
-        while at < points.len() && (at == 0 || at + 1 < points.len()) {
-            let some = &points[at..(at + AT_ONCE + 1).min(points.len())];
+        // A line needs the point before, stamps stand alone.
+        let shared = usize::from(tip.is_none());
+        let mut at = from.saturating_sub(shared);
+        while at < points.len() && (at == 0 || at + shared < points.len()) {
+            let some = &points[at..(at + AT_ONCE + shared).min(points.len())];
             let list = self.gpu.list(some);
             for flip in mirrors(stroke) {
                 let mut n = [0.0f32; 16];
-                n[..4].copy_from_slice(&[
-                    stroke.radius * fit.scale,
-                    stroke.hardness.min(0.98),
-                    stroke.grain,
-                    stroke.seed as f32,
-                ]);
+                n[..4].copy_from_slice(&[radius, stroke.hardness.min(0.98), stroke.grain, stroke.seed as f32]);
                 n[4..7].copy_from_slice(&stroke.side.to_array());
                 n[8..12].copy_from_slice(&flip);
-                n[13] = some.len() as f32;
+                n[13..16].copy_from_slice(&[some.len() as f32, 1.0 - shared as f32, level]);
                 let pass = &self.p.cover;
                 let group = self.gpu.give(
                     pass,
@@ -95,6 +162,8 @@ impl Engine {
                         Give::List(&list),
                         Give::Picture(&maps.normal.view),
                         Give::Picture(&maps.place.view),
+                        Give::Picture(tip.map_or(&self.white.view, |t| &t.color.view)),
+                        Give::Sampler(&self.smooth),
                     ],
                 );
                 let mut p = target(&mut e, &[&cover.view], None, None);
@@ -167,7 +236,8 @@ impl Engine {
                     };
                     let old = old.unwrap_or_else(|| self.blank(stroke.to, layer.hidden_first));
                     let cover = self.gpu.square(n, F::R8Unorm);
-                    self.cover(&cover, &stroke, 0, true);
+                    let tip = self.tip(&stroke);
+                    self.cover(&cover, &stroke, tip.as_deref(), 0, true);
                     let next = self.gpu.square(n, old.texture.format());
                     self.put(&old, &cover, &next, &stroke);
                     next
@@ -207,7 +277,8 @@ impl Engine {
             }
         };
         if live.points < stroke.points.len() {
-            self.cover(&live.cover, stroke, live.points, live.points == 0);
+            let tip = self.tip(stroke);
+            self.cover(&live.cover, stroke, tip.as_deref(), live.points, live.points == 0);
             live.points = stroke.points.len();
             let own = self.painted.get(&layer).and_then(|p| match stroke.to {
                 StrokeTo::Content => p.content.as_ref(),

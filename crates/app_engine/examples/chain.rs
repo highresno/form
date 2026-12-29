@@ -1,4 +1,5 @@
 //! The whole chain without a window: `chain <sample|file> <quads> <map size> <out folder> <look or material>...`
+//! With FORM_LIBRARY set also `materials/…`, `recipes/….json`, and `pattern:<kind>`, `filter:<kind>`, `tip:<brush>`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use app_engine::*;
 use app_mesh::Bvh;
@@ -7,6 +8,52 @@ use glam::{Mat4, Vec3};
 use rayon::prelude::*;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// Layers that are not on the shelf.
+fn more(code: &str, library: Option<&str>, engine: &Engine, model: &Model, tree: &Bvh) -> Option<Vec<Layer>> {
+    if let Some(kind) = code.strip_prefix("pattern:") {
+        let mut l = Layer { color: [0.85; 3], channels: [true; 4], ..Layer::default() };
+        l.pattern.kind = PatternKind::of(kind).unwrap();
+        l.pattern.amount = 1.0;
+        return Some(vec![l]);
+    }
+    if let Some(kind) = code.strip_prefix("filter:") {
+        return Some(vec![Layer::adjust(FilterKind::of(kind).unwrap())]);
+    }
+    if let Some(name) = code.strip_prefix("tip:") {
+        let (_, tip, flow) = engine.library.brushes.iter().find(|(e, ..)| e.path.contains(name)).unwrap();
+        // Along the front of the model, seen from there.
+        let side = Vec3::new(0.0, -1.0, 0.0);
+        let points = (0..60).map(|i| {
+            let t = i as f32 / 59.0;
+            let p = model.middle + Vec3::new((t - 0.5) * 0.5, -0.5, (t * 5.0).sin() * 0.12) * model.size;
+            let far = tree.ray(p, Vec3::Y, f32::INFINITY).map_or(0.0, |h| h.distance);
+            [p.x, p.y + far, p.z, 1.0]
+        });
+        let stroke = Stroke {
+            color: [0.9, 0.35, 0.1],
+            radius: model.size * 0.05,
+            hardness: 0.6,
+            flow: *flow,
+            tip: Some(tip.clone()),
+            seed: 3,
+            points: points.collect(),
+            side,
+            ..Stroke::default()
+        };
+        let mut l = Layer { height: 0.8, channels: [true; 4], ..Layer::paint() };
+        l.strokes.push(Arc::new(stroke));
+        return Some(vec![Layer::default(), l]);
+    }
+    if code.starts_with("materials/") {
+        let picture = Some(code.to_owned());
+        return Some(vec![Layer { color: [1.0; 3], picture, channels: [true; 4], ..Layer::default() }]);
+    }
+    let text = std::fs::read_to_string(std::path::Path::new(library?).join(code)).ok()?;
+    let (preset, unknown) = read_recipe(&text)?;
+    println!("{code}: unknown {unknown:?}");
+    Some(preset.layers)
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -55,6 +102,10 @@ fn main() {
     ] {
         png(&format!("baked-{name}.png"), &engine.read_baked(c).unwrap(), n, n);
     }
+    let library = std::env::var("FORM_LIBRARY").ok();
+    if let Some(root) = &library {
+        engine.library = Library::open(root.as_ref());
+    }
     let shelf = shelf();
     let mut view = View::default();
     let turn = std::env::var("TURN").ok().and_then(|t| t.parse().ok()).unwrap_or(-55.0f32).to_radians();
@@ -82,6 +133,10 @@ fn main() {
     for want in &args[4..] {
         project.layers.clear();
         for code in want.split('+') {
+            if let Some(layers) = more(code, library.as_deref(), &engine, &model, &tree) {
+                project.add_layers(layers, None);
+                continue;
+            }
             let all = shelf.looks.iter().chain(&shelf.materials).chain(&shelf.wear).chain(&shelf.filters);
             let preset = all.clone().find(|p| p.code == code).unwrap_or_else(|| panic!("no {code}"));
             project.add_layers(preset.layers.clone(), None);
@@ -90,7 +145,11 @@ fn main() {
         while engine.update(&project, None, None) {}
         engine.gpu.wait();
         println!("{want}: {} layers {:?}", project.layers.len(), start.elapsed());
-        draw(&mut engine, &format!("look-{want}.png"), Look { mode: Mode::Finished, ..Look::default() });
+        draw(
+            &mut engine,
+            &format!("look-{}.png", want.replace(['/', ':'], "_")),
+            Look { mode: Mode::Finished, ..Look::default() },
+        );
     }
     if let Some([c, nm, p]) = engine.read_maps() {
         png("color.png", &c, n, n);

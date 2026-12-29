@@ -9,6 +9,8 @@ pub struct Settings {
     pub recent: Vec<PathBuf>,
     /// The brush: size as part of the model, hardness, flow, grain.
     pub brush: [f32; 4],
+    /// The picture the brush stamps. None: a round one.
+    pub tip: Option<app_project::Tip>,
     pub color: [f32; 3],
     /// Size of the area the retopo tools work on, as part of the model.
     pub reach: f32,
@@ -32,6 +34,7 @@ impl Default for Settings {
         Self {
             recent: Vec::new(),
             brush: [0.05, 0.6, 1.0, 0.0],
+            tip: None,
             color: [0.93, 0.92, 0.88],
             reach: 0.08,
             move_reach: 0.0,

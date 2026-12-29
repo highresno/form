@@ -741,9 +741,14 @@ impl App {
             color_field(ui, rect, "brush", &mut self.settings.color);
             ui.add_space(4.0);
         }
+        self.brush_menu(ui);
+        ui.add_space(4.0);
+        let has_tip = self.settings.tip.is_some();
         let [size, hard, flow, grain] = &mut self.settings.brush;
         value_small(ui, label("paint.size"), size, Spec::new(0.001, 0.5, 0.05).percent().curved());
-        value_small(ui, label("paint.hardness"), hard, Spec::part(0.6));
+        if !has_tip {
+            value_small(ui, label("paint.hardness"), hard, Spec::part(0.6));
+        }
         value_small(ui, label("paint.flow"), flow, Spec::part(1.0));
         value_small(ui, label("paint.grain"), grain, Spec::part(0.0));
     }

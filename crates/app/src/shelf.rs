@@ -4,8 +4,10 @@ use crate::app::App;
 use app_labels::{label, of};
 use app_project::{Layer, Preset, shelf};
 use app_ui_kit::tokens::{self, Type};
-use app_ui_kit::{segmented, text};
-use egui::{Align2, Color32, ColorImage, Rect, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, Ui, pos2, vec2};
+use app_ui_kit::{menu_under, segmented, text};
+use egui::{
+    Align2, Color32, ColorImage, Rect, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2, vec2,
+};
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender};
 
@@ -36,6 +38,12 @@ pub struct Pictures {
     to: Sender<Made>,
     pub tab: Tab,
     all: app_project::Shelf,
+}
+
+/// The small picture of a material, or the whole one when there is none.
+fn small_picture(dir: &std::path::Path) -> std::path::PathBuf {
+    let small = dir.join("thumb.jpg");
+    if small.exists() { small } else { dir.join("color.jpg") }
 }
 
 fn read(bytes: &[u8]) -> Option<ColorImage> {
@@ -178,6 +186,57 @@ impl App {
         }
     }
 
+    /// The brush: round, or one of the pictures from the library.
+    pub fn brush_menu(&mut self, ui: &mut Ui) {
+        const TIP: f32 = 48.0;
+        if self.engine.library.brushes.is_empty() {
+            return;
+        }
+        let now = self.settings.tip.as_ref().map(|t| t.picture.clone());
+        let (rect, r) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+        self.tip_picture(ui, rect, now.as_deref(), r.hovered());
+        let r = r.on_hover_text(label("paint.brush"));
+        menu_under(&r, false, |ui| {
+            let all: Vec<_> = self.engine.library.brushes.clone();
+            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+            ui.horizontal_wrapped(|ui| {
+                let (rect, r) = ui.allocate_exact_size(Vec2::splat(TIP), Sense::click());
+                self.tip_picture(ui, rect, None, now.is_none() || r.hovered());
+                if r.on_hover_text(label("paint.round")).clicked() {
+                    self.settings.tip = None;
+                }
+                for (e, tip, flow) in all {
+                    let (rect, r) = ui.allocate_exact_size(Vec2::splat(TIP), Sense::click());
+                    let is_now = now.as_deref() == Some(e.path.as_str());
+                    self.tip_picture(ui, rect, Some(&e.path), is_now || r.hovered());
+                    if r.on_hover_text(&e.name).clicked() {
+                        self.settings.tip = Some(tip);
+                        self.settings.brush[2] = flow;
+                    }
+                }
+            });
+        });
+    }
+
+    fn tip_picture(&mut self, ui: &Ui, rect: Rect, path: Option<&str>, is_lit: bool) {
+        let inner = rect.shrink(rect.width() * 0.08);
+        ui.painter().rect_filled(rect, tokens::RADIUS, tokens::SURFACE_SUNK);
+        match path {
+            None => {
+                ui.painter().circle_filled(rect.center(), inner.width() * 0.38, tokens::TEXT);
+            }
+            Some(path) => {
+                let file = self.engine.library.file(path);
+                if let Some(t) = self.shelf.from_file(ui.ctx(), file, path) {
+                    let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                    ui.painter().image(t.id(), inner, whole, Color32::WHITE);
+                }
+            }
+        }
+        let edge = if is_lit { tokens::ACCENT } else { tokens::LINE };
+        ui.painter().rect_stroke(rect, tokens::RADIUS, Stroke::new(1.0, edge), StrokeKind::Inside);
+    }
+
     fn cards(&mut self, ctx: &egui::Context) -> Vec<Card> {
         let tab = self.shelf.tab;
         let own: &[Preset] = match tab {
@@ -199,7 +258,7 @@ impl App {
         let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         if tab == Tab::Pictures {
             for e in self.engine.library.materials.clone() {
-                let file = self.engine.library.file(&e.path).map(|p| p.join("color.jpg"));
+                let file = self.engine.library.file(&e.path).map(|p| small_picture(&p));
                 let picture = self.shelf.from_file(ctx, file, &e.path).map(|t| (t.id(), whole));
                 let layer = Layer {
                     name: e.name.clone(),

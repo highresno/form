@@ -147,6 +147,44 @@ fn pattern(kind: u32, P: vec3f, N: vec3f, t: f32, seed: f32) -> vec2f {
             let v = select(h * .35, h, over);
             return vec2f(v, h - .5);
         }
+        case 16u: { let n = clamp((fbm(q) - .5) * 1.7 + .5, 0., 1.); return vec2f(n, n * 2. - 1.); }
+        case 17u: { let v = cells(q); return vec2f(v.z, v.z * 2. - 1.); }
+        case 18u: {
+            let v = cells(q);
+            let r = .16 + .3 * v.z;
+            let pit = (1. - smoothstep(r * .55, r, v.x)) * step(.3, v.z);
+            return vec2f(1. - pit, -pit);
+        }
+        case 19u: { let n = smoothstep(.15, .36, fbm(q) * fbm(q * 3.7 + 5.)); return vec2f(n, n * 2. - 1.); }
+        case 20u: {
+            let n = vn(vec3f(u.x, u.y * .083, seed)) * .6 + vn(vec3f(u.x * 2.7, u.y * .2, seed + 4.)) * .4;
+            return vec2f(n, n * 2. - 1.);
+        }
+        case 21u: {
+            let d = min(min(f.x, 1. - f.x), min(f.y, 1. - f.y));
+            let face = smoothstep(.015, .03, d);
+            return vec2f(face * (1. - .12 * h2(c + 3.)), face - 1.);
+        }
+        case 22u: {
+            let s = u.x + u.y;
+            let h = sin(fract(s) * 3.14159);
+            let v = h * (.75 + .25 * vn(vec3f(floor(s) * 7.3, (u.x - u.y) * 3., seed)));
+            return vec2f(v, v * 2. - 1.);
+        }
+        case 23u: {
+            // Corners all over: the numbers of large and small cells together, so that any share of it can be cut out.
+            let bent = q + (vn(q * 2.) - .5) * .4;
+            let v = cells(bent).z * .55 + cells(bent * 2.6 + 11.).z * .45;
+            return vec2f(v, step(.5, v) - 1.);
+        }
+        case 24u: {
+            let a = cells(q);
+            let b = cells(q * 3.1 + 7.);
+            let ra = .5 * a.z * a.z;
+            let rb = .5 * b.z * b.z;
+            let v = max(1. - smoothstep(ra * .85, ra + .01, a.x), 1. - smoothstep(rb * .85, rb + .01, b.x));
+            return vec2f(v, v);
+        }
         default: { return vec2f(0.); }
     }
 }

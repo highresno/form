@@ -605,6 +605,7 @@ impl App {
             hardness,
             flow,
             grain,
+            tip: self.settings.tip.clone(),
             seed: (project.next_id as u32).wrapping_mul(7).wrapping_add(layer.strokes.len() as u32 * 13) % 997,
             points: Vec::new(),
             side,
