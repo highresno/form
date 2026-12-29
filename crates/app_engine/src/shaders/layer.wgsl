@@ -184,6 +184,8 @@ fn stick(P: vec3f, N: vec3f) -> Stuck {
         case 3u: { return vec4f(max(old, g)); }
         // Painted: it carries its own cover.
         case 4u: { return vec4f(old * (1. - textureLoad(a0, p, 0).a) + g); }
+        // How much is covered by either of them.
+        case 5u: { return vec4f(1. - (1. - old) * (1. - g)); }
         default: { return vec4f(old * g); }
     }
 }
@@ -192,7 +194,9 @@ fn stick(P: vec3f, N: vec3f) -> Stuck {
     let p = vec2i(s.at.xy);
     var g = textureLoad(mask_in, p, 0).r;
     if (m.values.x > .5) { g = 1. - g; }
-    return vec4f(g * textureLoad(a0, p, 0).r);
+    let over = textureLoad(a0, p, 0);
+    // y: how much less all of it is. z: how much a content covers, which is not in its red.
+    return vec4f(g * select(over.r, over.a, m.values.z > .5) * (1. - m.values.y));
 }
 
 fn blend(k: u32, b: vec3f, s: vec3f) -> vec3f {
@@ -226,6 +230,17 @@ fn blend(k: u32, b: vec3f, s: vec3f) -> vec3f {
     }
     if (!is_adjust) { o.b.z += u.effects.z * smoothstep(0., .9, g) * u.matter.w; }
     return o;
+}
+
+/// A whole group on what was there before it.
+@fragment fn together(s: Screen) -> Out {
+    let p = vec2i(s.at.xy);
+    let a = textureLoad(mask_in, p, 0).r * u.matter.w;
+    return Out(
+        mix(textureLoad(c0, p, 0), textureLoad(a0, p, 0), a),
+        mix(textureLoad(c1, p, 0), textureLoad(a1, p, 0), a),
+        mix(textureLoad(c2, p, 0), textureLoad(a2, p, 0), a),
+    );
 }
 
 /// The height that no normal tells of yet, in the size of the model.

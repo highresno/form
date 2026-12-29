@@ -5,12 +5,16 @@ use super::retopo::ends;
 use super::scroll;
 use crate::app::App;
 use app_labels::{find, label, of};
-use app_project::{FilterKind, Layer, LayerKind, Project, Spot};
+use app_project::{FilterKind, Layer, LayerKind, Project, Spot, Where};
 use app_ui_kit::tokens;
-use app_ui_kit::{Row, heading, icon, icon_button_at, list_row, menu_heading, menu_row, menu_under, name_field};
+use app_ui_kit::{
+    Row, heading, icon, icon_button_at, list_row, menu_heading, menu_on_right, menu_row, menu_under, name_field,
+};
 use egui::{Color32, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 
 const TALL: f32 = 38.0;
+/// How far in the layers of a group are.
+pub const STEP: f32 = 12.0;
 
 /// The words for a layer: his own, else those for what it is.
 pub fn name_of(layer: &Layer) -> String {
@@ -32,6 +36,7 @@ impl App {
             self.chosen.layer = project.layers.last().map(|l| l.id);
         }
         let layer = self.chosen.layer.and_then(|id| project.layer(id));
+        self.chosen.more.retain(|id| project.layer(*id).is_some());
         self.chosen.item = self.chosen.item.filter(|id| layer.is_some_and(|l| l.has(*id)));
     }
 
@@ -63,6 +68,9 @@ impl App {
             if menu_row(ui, Some("brush"), label("layer.paint"), "", false, true) {
                 new = Some(Layer::paint());
             }
+            if menu_row(ui, Some("folder"), label("layer.group"), "", false, true) {
+                new = Some(Layer::group());
+            }
             menu_heading(ui, label("layer.adjust"));
             for kind in FilterKind::ALL {
                 if menu_row(ui, Some("adjust"), &of("filter", kind.code()), "", false, true) {
@@ -74,23 +82,21 @@ impl App {
             self.add_layers("done.add_layer", vec![layer]);
         }
         let now = self.chosen.layer.and_then(|id| project.layer(id));
-        if icon_button_at(ui, copy, "copy", label("action.duplicate"), false, now.is_some()).clicked()
-            && let Some(layer) = now
-        {
-            self.add_layers("action.duplicate", vec![layer.clone()]);
+        if icon_button_at(ui, copy, "copy", label("action.duplicate"), false, now.is_some()).clicked() {
+            self.duplicate_chosen();
         }
-        if icon_button_at(ui, bin, "bin", label("action.delete"), false, now.is_some()).clicked()
-            && let Some(layer) = now
-        {
-            self.delete_layer(layer.id);
+        if icon_button_at(ui, bin, "bin", label("action.delete"), false, now.is_some()).clicked() {
+            self.delete_layers();
         }
     }
 
-    /// Over the chosen one, which the new one then is.
+    /// Over the chosen one, or in it if it is a group. The new one is chosen then.
     pub fn add_layers(&mut self, name: &'static str, layers: Vec<Layer>) {
         let over = self.chosen.layer;
+        let is_group = self.project().is_some_and(|p| over.and_then(|id| p.layer(id)).is_some_and(Layer::is_group));
+        let place = if is_group { Where::Into } else { Where::Over };
         let mut id = None;
-        self.edit(name, |p| id = p.add_layers(layers, over));
+        self.edit(name, |p| id = p.add_layers_at(layers, over.map(|o| (o, place))));
         self.choose_layer(id.or(over));
     }
 
@@ -101,15 +107,34 @@ impl App {
     fn layers(&mut self, ui: &mut Ui, project: &Project) {
         let mut places: Vec<Place> = Vec::new();
         let mut held = None;
-        for layer in project.layers.iter().rev() {
+        let mut over = None;
+        for layer in project
+            .layers
+            .iter()
+            .rev()
+            .filter(|l| l.parent.is_none() || self.is_listed(project, l))
+            .cloned()
+            .collect::<Vec<_>>()
+        {
+            let layer = &layer;
             let name = name_of(layer);
-            let on = self.chosen.layer == Some(layer.id);
-            let is_full = has_inside(layer);
+            let on = self.chosen.layer == Some(layer.id) || self.chosen.more.contains(&layer.id);
+            let is_full = has_inside(layer) || layer.is_group();
             let after = if is_full { 20.0 } else { 0.0 };
             let is_here = on && self.chosen.item.is_none();
-            let row =
-                Row { words: &name, on: is_here, faded: !layer.on, tall: TALL, before: 76.0, after, ..Row::default() };
+            let deep = project.parents(layer.id).len() as f32 * STEP + if layer.clip { STEP } else { 0.0 };
+            let row = Row {
+                words: &name,
+                on: is_here,
+                faded: !layer.on,
+                tall: TALL,
+                before: 76.0 + deep,
+                after,
+                ..Row::default()
+            };
             let r = list_row(ui, layer.id, &row);
+            let is_line = self.press_line(ui, project, layer, over, &r);
+            over = Some(layer.id);
             places.push(Place { rect: r.rect, layer: layer.id, item: None });
             let mid = r.rect.center().y;
             let at = |x: f32| Rect::from_center_size(pos2(r.rect.min.x + x, mid), vec2(tokens::THUMB, tokens::THUMB));
@@ -118,7 +143,10 @@ impl App {
                 let id = layer.id;
                 self.edit("done.layer", |p| p.layer_mut(id).into_iter().for_each(|l| l.on = !l.on));
             }
-            self.layer_pictures(ui, layer, at(43.0), at(72.0));
+            if layer.clip {
+                icon(ui.painter(), "clip", at(22.0 + deep).center(), tokens::ICON_SMALL * 0.8, tokens::TEXT_MUTED);
+            }
+            self.layer_pictures(ui, layer, at(43.0 + deep), at(72.0 + deep));
             self.drop_mask(ui, layer, Spot::Master(layer.id), r.rect);
             let is_open = is_full && self.open_layers.contains(&layer.id);
             if is_full {
@@ -132,17 +160,21 @@ impl App {
                     }
                 }
             }
-            if r.clicked() {
-                self.choose_layer(Some(layer.id));
+            if r.clicked() && !is_line {
+                let held = ui.input(|i| i.modifiers);
+                self.press_layer(project, layer.id, held);
             }
+            menu_on_right(&r, |ui| self.layer_menu(ui, project, layer));
             if r.double_clicked() {
                 self.chosen.renaming = Some((layer.id, name.clone()));
             }
             if let Some((id, words)) = &mut self.chosen.renaming
                 && *id == layer.id
             {
-                let field =
-                    Rect::from_min_max(pos2(r.rect.min.x + 86.0, mid - 12.0), pos2(r.rect.max.x - 6.0, mid + 12.0));
+                let field = Rect::from_min_max(
+                    pos2(r.rect.min.x + 86.0 + deep, mid - 12.0),
+                    pos2(r.rect.max.x - 6.0, mid + 12.0),
+                );
                 if name_field(ui, field, words) {
                     let (id, words) = (*id, words.trim().to_owned());
                     self.chosen.renaming = None;
@@ -162,30 +194,11 @@ impl App {
                 self.inside_rows(ui, layer, &List::ALL, Some(&mut places));
             }
         }
-        let moved = held.and_then(|(id, rect, ends)| {
-            let p = ui.input(|i| i.pointer.latest_pos())?;
-            if (p - rect.center()).y.abs() < TALL * 0.6 {
-                return None;
-            }
-            // Between two layers: over the first one whose middle is below the pointer.
-            let rows: Vec<&Place> = places.iter().filter(|p| p.item.is_none()).collect();
-            let place = rows.iter().position(|r| p.y < r.rect.center().y).unwrap_or(rows.len());
-            let y = rows.get(place).map_or(places.last()?.rect.max.y, |r| r.rect.min.y);
-            ui.painter().hline(rect.x_range(), y, Stroke::new(2.0, tokens::ACCENT));
-            ends.then_some((id, rows.len() - place))
-        });
+        if let Some((id, rect, ends)) = held {
+            self.carry_layer(ui, project, &places, id, rect, ends);
+        }
         self.carry_item(ui, &places);
         self.end_mask_drag(ui);
-        if let Some((id, to)) = moved {
-            self.choose_layer(Some(id));
-            self.edit("done.order", |p| {
-                if let Some(from) = p.layers.iter().position(|l| l.id == id) {
-                    let layer = p.layers.remove(from);
-                    let to = if from < to { to - 1 } else { to };
-                    p.layers.insert(to.min(p.layers.len()), layer);
-                }
-            });
-        }
     }
 
     /// What it is, and what its mask looks like on the flat map.
@@ -207,7 +220,11 @@ impl App {
             }
             kind => {
                 ui.painter().rect(what, tokens::RADIUS_SMALL, tokens::SURFACE_SUNK, edge, StrokeKind::Inside);
-                let name = if kind == LayerKind::Paint { "brush" } else { "adjust" };
+                let name = match kind {
+                    LayerKind::Paint => "brush",
+                    LayerKind::Group => "folder",
+                    _ => "adjust",
+                };
                 icon(ui.painter(), name, what.center(), tokens::ICON_SMALL, tokens::TEXT_MUTED);
             }
         }

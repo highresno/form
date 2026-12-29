@@ -76,6 +76,11 @@ impl App {
         let mut opacity = layer.opacity;
         let did = value(ui, label("layer.opacity"), &mut opacity, Spec::part(1.0));
         self.change(did, "layer.opacity", id, |l| l.opacity = opacity);
+        // A group is what its layers make of what is below, so there is nothing more to choose.
+        if layer.is_group() {
+            self.mask_part(ui, layer);
+            return;
+        }
         if let Some(b) = choose(ui, label("layer.blend"), "blend", Blend::ALL, layer.blend, Blend::code) {
             self.change(Did::Done, "layer.blend", id, |l| l.blend = b);
         }

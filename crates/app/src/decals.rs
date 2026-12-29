@@ -149,7 +149,7 @@ impl App {
         }
         let Some((p, normal, _)) = self.under(eye, at) else { return };
         let Some(project) = self.project() else { return };
-        let is_there = |l: &&Layer| l.on && l.decal.as_ref().is_some_and(|d| d.covers(p, normal));
+        let is_there = |l: &&Layer| project.is_shown(l.id) && l.decal.as_ref().is_some_and(|d| d.covers(p, normal));
         // The one he has chosen comes before those that lie over it.
         let chosen = self.chosen.layer.and_then(|id| project.layer(id)).filter(is_there);
         if let Some(l) = chosen.or_else(|| project.layers.iter().rev().find(is_there))

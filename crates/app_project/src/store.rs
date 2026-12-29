@@ -35,8 +35,18 @@ impl Store {
     pub fn edit(&mut self, name: &'static str, change: impl FnOnce(&mut Project)) {
         self.end_drag(name);
         let before = self.now.clone();
-        change(Arc::make_mut(&mut self.now));
+        self.change(change);
         self.remember(name, before);
+    }
+
+    /// Linked masks follow each other in all that he does.
+    fn change(&mut self, change: impl FnOnce(&mut Project)) {
+        let before = self.now.has_links().then(|| self.now.clone());
+        change(Arc::make_mut(&mut self.now));
+        if before.is_some() || self.now.has_links() {
+            let before = before.unwrap_or_default();
+            Arc::make_mut(&mut self.now).follow(&before);
+        }
     }
 
     fn remember(&mut self, name: &'static str, before: Arc<Project>) {
@@ -56,7 +66,7 @@ impl Store {
         if self.held.is_none() {
             self.held = Some(self.now.clone());
         }
-        change(Arc::make_mut(&mut self.now));
+        self.change(change);
         self.changes += 1;
     }
 

@@ -72,6 +72,8 @@ pub struct Chosen {
     pub step: Option<u64>,
     pub part: Option<u32>,
     pub layer: Option<u64>,
+    /// Others that are chosen with it.
+    pub more: Vec<u64>,
     /// The mask he works on. None: what the layer is made of.
     pub mask: Option<Spot>,
     /// A place on the island.
@@ -141,6 +143,8 @@ pub struct App {
     pub mask_drag: Option<Spot>,
     /// A mask or filter on its way to another place: its layer, its list and its number.
     pub item_drag: Option<(u64, crate::panels::List, u64)>,
+    /// A mask he took a copy of: where it lies, and what it was.
+    pub copied_mask: Option<(Spot, app_project::Mask)>,
     /// The layers that show what is in them.
     pub open_layers: std::collections::HashSet<u64>,
     pub shelf: crate::shelf::Pictures,
@@ -234,6 +238,7 @@ impl App {
             is_alone: false,
             mask_drag: None,
             item_drag: None,
+            copied_mask: None,
             open_layers: Default::default(),
             shelf: crate::shelf::Pictures::new(&cc.egui_ctx),
             thumbs: Default::default(),

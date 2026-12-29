@@ -2,6 +2,7 @@
 
 mod bake;
 mod covers;
+mod groups;
 mod inside;
 mod layers;
 mod masks;

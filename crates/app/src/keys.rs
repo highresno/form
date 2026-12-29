@@ -35,6 +35,10 @@ pub const LIST: &[(&str, &str)] = &[
     ("keys.alone", "Alt + click"),
     ("keys.mask_off", "Shift + click"),
     ("keys.mask_copy", "Alt + drag"),
+    ("keys.mask_link", "Ctrl + drag"),
+    ("keys.group", "Ctrl + G"),
+    ("keys.ungroup", "Ctrl + Shift + G"),
+    ("keys.clip", "Ctrl + Alt + G"),
     ("keys.cancel", "Esc, right-click"),
     ("keys.value", "Backspace"),
     ("action.undo", "Ctrl + Z"),
@@ -139,11 +143,12 @@ impl App {
             return;
         }
         let Some(layer) = self.project().and_then(|p| p.layer(self.chosen.layer?).cloned()) else { return };
+        self.group_keys(ui);
         if hit(NONE, Key::F2) {
             self.chosen.renaming = Some((layer.id, crate::panels::name_of(&layer)));
         }
         if hit(SHIFT, Key::D) {
-            self.add_layers("action.duplicate", vec![layer]);
+            self.duplicate_chosen();
             self.grab_decal(ui, crate::decals::Grab::Move);
         }
     }
@@ -239,13 +244,5 @@ impl App {
             Workspace::Paint => self.delete_in_paint(),
             _ => {}
         }
-    }
-
-    pub fn delete_layer(&mut self, id: u64) {
-        let Some(p) = self.project() else { return };
-        let Some(i) = p.layers.iter().position(|l| l.id == id) else { return };
-        self.edit("done.delete", |p| p.layers.retain(|l| l.id != id));
-        let next = if i > 0 { p.layers.get(i - 1) } else { p.layers.get(1) };
-        self.choose_layer(next.map(|l| l.id));
     }
 }

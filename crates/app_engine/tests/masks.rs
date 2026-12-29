@@ -163,3 +163,51 @@ fn a_filter_works_where_its_mask_is_white() {
     let red = b.red();
     assert!(red > 0.02 && red < 0.98, "only where it is painted: {red}");
 }
+
+#[test]
+fn groups_and_clipping_hold_layers_back() {
+    let Some(mut b) = bench() else { return };
+    let red = b.project.layers[0].id;
+    let group = b.project.group_layers(&[red]).unwrap();
+    assert!(b.red() > 0.98, "a group alone changes nothing");
+    b.project.layer_mut(group).unwrap().master.fill(true);
+    assert!(b.red() < 0.02, "its mask is for all in it");
+    b.project.layer_mut(group).unwrap().master.density = 0.5;
+    assert!((b.red() - 0.5).abs() < 0.03, "half");
+    *b.project.cover_mut(Spot::Master(group)).unwrap() = Cover::default();
+    b.project.layer_mut(group).unwrap().opacity = 0.25;
+    assert!((b.red() - 0.25).abs() < 0.03, "a quarter");
+    b.project.layer_mut(group).unwrap().opacity = 1.0;
+    b.project.layer_mut(group).unwrap().on = false;
+    assert!(b.red() < 0.02, "hidden with its group");
+    b.project.layer_mut(group).unwrap().on = true;
+
+    // A grey layer that shows on a part of it, in the group below, and the red one clipped to it.
+    let grey = Layer { color: [0.62; 3], ..Layer::default() };
+    let base = b.project.add_layers_at(vec![grey], Some((red, Where::Under))).unwrap();
+    let white = b.stroke(1.0, 0.3);
+    let cover = Cover { black: true, strokes: vec![white], ..Cover::default() };
+    b.project.layer_mut(base).unwrap().master = cover;
+    b.project.layer_mut(red).unwrap().clip = true;
+    let part = b.red();
+    assert!(part > 0.02 && part < 0.98, "only where the one below is: {part}");
+    let outer = b.project.group_layers(&[group]).unwrap();
+    assert!((b.red() - part).abs() < 0.01, "groups in groups");
+    b.project.layer_mut(base).unwrap().on = false;
+    assert!(b.red() < 0.02, "hidden with the one it is clipped to");
+    b.project.layer_mut(base).unwrap().on = true;
+
+    // Clipped to a group: where any of its layers is.
+    b.project.layer_mut(red).unwrap().on = false;
+    let over = Layer { color: [1.0, 0.0, 0.0], clip: true, ..Layer::default() };
+    let over = b.project.add_layers(vec![over], Some(outer)).unwrap();
+    let on_group = b.red();
+    assert!((on_group - part).abs() < 0.02, "{on_group} {part}");
+    // Every change after the first builds on what is kept below, and must end the same.
+    for opacity in [0.3, 0.8, 1.0] {
+        b.project.layer_mut(over).unwrap().opacity = opacity;
+        assert!((b.red() - part * opacity).abs() < 0.03);
+    }
+    b.project.layer_mut(over).unwrap().clip = false;
+    assert!(b.red() > 0.98);
+}

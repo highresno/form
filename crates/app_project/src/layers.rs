@@ -20,7 +20,7 @@ macro_rules! kinds {
     };
 }
 
-kinds! { LayerKind { Fill = "fill", Paint = "paint", Adjust = "adjust" } }
+kinds! { LayerKind { Fill = "fill", Paint = "paint", Adjust = "adjust", Group = "group" } }
 kinds! { Blend {
     Normal = "normal", Multiply = "multiply", Screen = "screen", Overlay = "overlay", Add = "add", Darken = "darken",
     Lighten = "lighten",
@@ -307,6 +307,10 @@ pub struct Layer {
     pub is_named: bool,
     pub on: bool,
     pub kind: LayerKind,
+    /// The group it lies in. Its layers lie right below it.
+    pub parent: Option<u64>,
+    /// Only shows where the one below it does.
+    pub clip: bool,
     pub color: [f32; 3],
     pub roughness: f32,
     pub metallic: f32,
@@ -357,6 +361,8 @@ pub struct Cover {
     /// How soft the edge is, and how far it is moved out, both as part of the size of the model.
     pub feather: f32,
     pub expand: f32,
+    /// All with the same number are one mask in several places. 0: it stands alone.
+    pub link: u64,
 }
 
 impl Default for Cover {
@@ -370,6 +376,7 @@ impl Default for Cover {
             density: 1.0,
             feather: 0.0,
             expand: 0.0,
+            link: 0,
         }
     }
 }
@@ -439,6 +446,8 @@ impl Default for Layer {
             is_named: false,
             on: true,
             kind: LayerKind::Fill,
+            parent: None,
+            clip: false,
             color: [0.54, 0.55, 0.59],
             roughness: 0.5,
             metallic: 0.0,
@@ -469,6 +478,14 @@ impl Default for Layer {
 impl Layer {
     pub fn paint() -> Self {
         Self { name: "paint".into(), kind: LayerKind::Paint, ..Self::default() }
+    }
+
+    pub fn group() -> Self {
+        Self { name: "group".into(), kind: LayerKind::Group, ..Self::default() }
+    }
+
+    pub fn is_group(&self) -> bool {
+        self.kind == LayerKind::Group
     }
 
     pub fn decal(name: &str, decal: Decal) -> Self {

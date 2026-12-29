@@ -4,6 +4,7 @@
 mod decal;
 mod file;
 mod layers;
+mod order;
 mod presets;
 mod recipe;
 mod shape;
@@ -12,6 +13,7 @@ mod store;
 pub use decal::Decal;
 pub use file::{FileError, open, save};
 pub use layers::*;
+pub use order::Where;
 pub use presets::{Preset, Shelf, shelf};
 pub use recipe::read_recipe;
 pub use shape::{Laying, Shape, Surface, lay_part, mirrors};
@@ -136,21 +138,6 @@ impl Project {
             Spot::Content(id) => self.layer_mut(id).map(|l| &mut l.strokes),
             _ => self.cover_mut(spot).map(|c| &mut c.strokes),
         }
-    }
-
-    /// A place for new layers: over the one that is chosen, or on top.
-    pub fn add_layers(&mut self, layers: Vec<Layer>, over: Option<u64>) -> Option<u64> {
-        let mut at =
-            over.and_then(|id| self.layers.iter().position(|l| l.id == id)).map_or(self.layers.len(), |i| i + 1);
-        let mut last = None;
-        for mut layer in layers {
-            layer.id = self.new_id();
-            layer.ids().for_each(|id| *id = self.new_id());
-            last = Some(layer.id);
-            self.layers.insert(at, layer);
-            at += 1;
-        }
-        last
     }
 
     /// Files from before masks and filters had numbers.

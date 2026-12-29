@@ -14,11 +14,11 @@ pub struct Stack {
     /// One mask alone.
     pub solo: Option<Tex>,
     /// What was last laid together, with how far the strokes had come.
-    last: Vec<(Layer, u64)>,
+    last: Vec<(Layer, u64, Place)>,
     last_solo: Option<Seen>,
     is_made: bool,
     /// Everything below the layer he works on, so that a drag only does what is above.
-    below: Option<(usize, Three)>,
+    below: Option<(usize, So)>,
     pub thumbs: HashMap<Spot, Tex>,
     /// Counts every change of the strokes.
     pub version: u64,
@@ -31,6 +31,82 @@ impl Stack {
     pub fn forget(&mut self) {
         let (version, made) = (self.version + 1, self.made + 1);
         *self = Self { version, made, thumbs: std::mem::take(&mut self.thumbs), ..Self::default() };
+    }
+}
+
+/// How a layer lies among the others.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Place {
+    /// It, the groups it is in and what it is clipped to are all on.
+    shows: bool,
+    is_clipped: bool,
+    /// Others are clipped to it.
+    is_base: bool,
+    /// The groups that begin with it, the outermost first, and whether others are clipped to them.
+    opens: Vec<(u64, bool)>,
+}
+
+fn places(layers: &[Layer]) -> Vec<Place> {
+    let mut out: Vec<Place> = layers.iter().map(|l| Place { shows: l.on, ..Place::default() }).collect();
+    // The last layer in each group that is not clipped, and those that lie over it.
+    let mut bases: HashMap<Option<u64>, usize> = HashMap::new();
+    for (i, l) in layers.iter().enumerate() {
+        match bases.get(&l.parent).copied().filter(|_| l.clip) {
+            Some(base) => {
+                out[base].is_base = true;
+                out[i].is_clipped = true;
+                out[i].shows &= layers[base].on;
+            }
+            None => drop(bases.insert(l.parent, i)),
+        }
+    }
+    // A group lies over all that is in it, so from the top all is known about it when they come.
+    for i in (0..layers.len()).rev() {
+        if let Some(group) = layers[i].parent.and_then(|p| layers.iter().position(|l| l.id == p)) {
+            out[i].shows &= out[group].shows;
+        }
+    }
+    let mut open: Vec<u64> = Vec::new();
+    for i in 0..layers.len() {
+        if layers[i].is_group() && open.last() == Some(&layers[i].id) {
+            open.pop();
+        }
+        let mut new = Vec::new();
+        let mut now = layers[i].parent.filter(|p| !open.contains(p));
+        while let Some(at) = now.and_then(|p| layers.iter().position(|l| l.id == p)).filter(|at| *at > i) {
+            if new.len() > layers.len() {
+                break;
+            }
+            new.insert(0, (layers[at].id, out[at].is_base));
+            now = layers[at].parent.filter(|p| !open.contains(p));
+        }
+        open.extend(new.iter().map(|(id, _)| *id));
+        out[i].opens = new;
+    }
+    out
+}
+
+/// A group that is being made: what was there before it, how much its layers cover, and what they are clipped to.
+#[derive(Clone, Default)]
+struct Level {
+    group: u64,
+    before: Option<Three>,
+    covered: Option<Tex>,
+    base: Option<Tex>,
+}
+
+/// How far the layers have come.
+#[derive(Clone)]
+struct So {
+    now: Three,
+    levels: Vec<Level>,
+}
+
+impl So {
+    fn has(&self, t: &Tex) -> bool {
+        let is = |own: &Tex| own.texture == t.texture;
+        self.now.iter().any(is)
+            || self.levels.iter().any(|l| l.before.iter().flatten().chain(&l.covered).chain(&l.base).any(is))
     }
 }
 
@@ -60,6 +136,7 @@ impl Seen {
 
 /// How a mask is laid on those below it, besides the modes he can choose.
 const OVER: f32 = 4.0;
+const UNION: f32 = 5.0;
 /// The kind of a mask that has been made already.
 const READY: f32 = 100.0;
 
@@ -442,9 +519,32 @@ impl Engine {
         to
     }
 
+    /// Gives back what neither this nor what is kept below still needs.
+    fn give_up(&mut self, all: impl IntoIterator<Item = Tex>, so: &So) {
+        let kept = self.stack.below.take();
+        let free = |t: &Tex| !so.has(t) && kept.as_ref().is_none_or(|(_, below)| !below.has(t));
+        let all: Vec<Tex> = all.into_iter().filter(free).collect();
+        self.stack.below = kept;
+        self.give_back(all);
+    }
+
+    /// The grey that all layers lie on.
+    fn ground(&mut self, e: &mut wgpu::CommandEncoder, n: u32) -> Three {
+        let three = self.three(n);
+        let numbers = self.numbers(&Layer::default(), None, true);
+        let blank = [self.black.clone(), self.black.clone(), self.black.clone()];
+        let work = Work { numbers, under: &blank, pictures: None };
+        let own = [&self.black, &self.black, &self.black];
+        let to = three.each_ref().map(|t| &t.view);
+        self.layer_pass(e, &self.p.put, &to, &work, own, &self.black, &[0.0; 16]);
+        three
+    }
+
     pub(crate) fn compose(&mut self, layers: &[Layer], solo: Option<Seen>) {
         let Some(n) = self.maps.as_ref().map(|m| m.size) else { return };
-        let now: Vec<(Layer, u64)> = layers.iter().map(|l| (l.clone(), self.painted_version(l))).collect();
+        let places = places(layers);
+        let now: Vec<_> =
+            layers.iter().zip(&places).map(|(l, p)| (l.clone(), self.painted_version(l), p.clone())).collect();
         let first = now.iter().zip(&self.stack.last).position(|(a, b)| a != b);
         let first = first.unwrap_or(now.len().min(self.stack.last.len()));
         let is_same = first == now.len() && now.len() == self.stack.last.len();
@@ -458,97 +558,31 @@ impl Engine {
         };
         let mut e = self.gpu.begin();
         let mut from = 0;
-        let mut now_three = match &self.stack.below {
-            Some((count, three)) if *count <= first && self.stack.is_made => {
+        let mut so = match &self.stack.below {
+            Some((count, so)) if *count <= first && self.stack.is_made => {
                 from = *count;
-                three.clone()
+                so.clone()
             }
-            _ => {
-                let three = self.three(n);
-                let numbers = self.numbers(&Layer::default(), None, true);
-                let blank = [self.black.clone(), self.black.clone(), self.black.clone()];
-                let work = Work { numbers, under: &blank, pictures: None };
-                let own = [&self.black, &self.black, &self.black];
-                self.layer_pass(
-                    &mut e,
-                    &self.p.put,
-                    &three.each_ref().map(|t| &t.view),
-                    &work,
-                    own,
-                    &self.black,
-                    &[0.0; 16],
-                );
-                three
-            }
+            _ => So { now: self.ground(&mut e, n), levels: vec![Level::default()] },
         };
         let mut new_below = (first > from && self.stack.is_made).then_some(first);
         if self.stack.below.is_some() && new_below.is_none() && from == 0 && first == 0 {
             self.stack.below = None;
         }
-        for (i, l) in layers.iter().enumerate().skip(from) {
+        for (i, (l, place)) in layers.iter().zip(&places).enumerate().skip(from) {
             if new_below == Some(i) {
-                self.stack.below = Some((i, now_three.clone()));
+                self.stack.below = Some((i, so.clone()));
                 new_below = None;
             }
-            let is_solo = solo.is_some_and(|s| s.is_in(l));
-            if !l.on && !is_solo {
-                continue;
+            for (group, is_base) in &place.opens {
+                let is_asked = *is_base || so.levels.last().is_some_and(|v| v.covered.is_some());
+                let covered = is_asked.then(|| self.wide(&mut e, &self.black.clone(), n));
+                so.levels.push(Level { group: *group, before: Some(so.now.clone()), covered, base: None });
             }
-            let pictures = l
-                .decal
-                .as_ref()
-                .map(|d| &d.picture)
-                .or(l.picture.as_ref())
-                .and_then(|p| self.library.pictures(&self.gpu, &self.p.smaller, &self.smooth, p));
-            let numbers = self.numbers(l, pictures.as_deref(), false);
-            let under = now_three.clone();
-            let work = Work { numbers, under: &under, pictures };
-            let mut mask = self.mask(&mut e, l, &work, solo, n);
-            let master = self.covered(&mut e, Spot::Master(l.id), &l.master, n);
-            self.show_mask(&mut e, Spot::Master(l.id), master.as_ref(), solo, n);
-            if let Some(master) = master {
-                let all = self.both(&mut e, &mask, &master, false, &work, n);
-                self.give_back([std::mem::replace(&mut mask, all)]);
-            }
-            if solo == Some(Seen::Whole(l.id)) {
-                self.keep_solo(&mut e, &mask, n);
-            }
-            if !l.on {
-                self.give_back([mask]);
-                continue;
-            }
-            let [a, b, d] = self.three(n);
-            {
-                let painted = self.painted_on(Spot::Content(l.id)).unwrap_or(&self.black);
-                let own = [painted, &self.black, &self.black];
-                let to = [&a.view, &b.view, &d.view];
-                self.layer_pass(&mut e, &self.p.content, &to, &work, own, &mask, &[0.0; 16]);
-            }
-            let mut own = [a, b];
-            for f in &l.filters {
-                self.filter(&mut e, f, &mut own, false, solo, n);
-            }
-            let [a, b] = own;
-            let next = self.three(n);
-            self.layer_pass(
-                &mut e,
-                &self.p.put,
-                &next.each_ref().map(|t| &t.view),
-                &work,
-                [&a, &b, &d],
-                &mask,
-                &[0.0; 16],
-            );
-            // What is kept below must not be written over.
-            let is_kept = self.stack.below.as_ref().is_some_and(|(_, t)| t[0].texture == now_three[0].texture);
-            let old = std::mem::replace(&mut now_three, next);
-            if !is_kept {
-                self.give_back(old);
-            }
-            self.give_back([a, b, d, mask]);
+            self.one_layer(&mut e, l, place, solo, &mut so, n);
         }
         if new_below == Some(layers.len()) {
-            self.stack.below = Some((layers.len(), now_three.clone()));
+            self.stack.below = Some((layers.len(), so.clone()));
         }
         let levels = n.ilog2() + 1;
         let out = match self.stack.out.take() {
@@ -556,7 +590,7 @@ impl Engine {
             _ => FINISHED.map(|f| self.gpu.tex(n, n, f, levels, 1)),
         };
         let numbers = self.numbers(&Layer::default(), None, false);
-        let work = Work { numbers, under: &now_three, pictures: None };
+        let work = Work { numbers, under: &so.now, pictures: None };
         let own = [&self.black, &self.black, &self.black];
         let tops = out.each_ref().map(|t| t.level(0));
         self.layer_pass(&mut e, &self.p.finish, &tops.each_ref(), &work, own, &self.black, &[0.0; 16]);
@@ -564,10 +598,8 @@ impl Engine {
             crate::library::levels(&self.gpu, &mut e, &self.p.smaller, &self.smooth, t);
         }
         self.gpu.end(e);
-        let is_kept = self.stack.below.as_ref().is_some_and(|(_, t)| t[0].texture == now_three[0].texture);
-        if !is_kept {
-            self.give_back(now_three);
-        }
+        let ended = So { now: self.black_three(), levels: Vec::new() };
+        self.give_up(so.now, &ended);
         self.stack.out = Some(out);
         self.stack.last = now;
         self.stack.last_solo = solo;
@@ -575,6 +607,121 @@ impl Engine {
         self.stack.made += 1;
         let all: Vec<Spot> = layers.iter().flat_map(|l| l.covers()).map(|(spot, _)| spot).collect();
         self.stack.thumbs.retain(|spot, _| all.contains(spot));
+    }
+
+    fn black_three(&self) -> Three {
+        [self.black.clone(), self.black.clone(), self.black.clone()]
+    }
+
+    /// Lays one layer on what is there, or closes a group.
+    fn one_layer(
+        &mut self,
+        e: &mut wgpu::CommandEncoder,
+        l: &Layer,
+        place: &Place,
+        solo: Option<Seen>,
+        so: &mut So,
+        n: u32,
+    ) {
+        // An empty group has no level.
+        let level = if so.levels.last().is_some_and(|v| v.group == l.id) { so.levels.pop() } else { None };
+        let is_solo = solo.is_some_and(|s| s.is_in(l));
+        if !place.shows && !is_solo {
+            return;
+        }
+        let pictures = l
+            .decal
+            .as_ref()
+            .map(|d| &d.picture)
+            .or(l.picture.as_ref())
+            .and_then(|p| self.library.pictures(&self.gpu, &self.p.smaller, &self.smooth, p));
+        let numbers = self.numbers(l, pictures.as_deref(), false);
+        let under = level.as_ref().and_then(|v| v.before.clone()).unwrap_or_else(|| so.now.clone());
+        let work = Work { numbers, under: &under, pictures };
+        let mut mask = self.mask(e, l, &work, solo, n);
+        let master = self.covered(e, Spot::Master(l.id), &l.master, n);
+        self.show_mask(e, Spot::Master(l.id), master.as_ref(), solo, n);
+        if let Some(master) = master {
+            let all = self.both(e, &mask, &master, false, &work, n);
+            self.give_back([std::mem::replace(&mut mask, all), master]);
+        }
+        if solo == Some(Seen::Whole(l.id)) {
+            self.keep_solo(e, &mask, n);
+        }
+        if !place.shows || l.is_group() && level.is_none() {
+            self.give_back([mask]);
+            return;
+        }
+        if place.is_clipped
+            && let Some(base) = so.levels.last().and_then(|v| v.base.clone())
+        {
+            let all = self.both(e, &mask, &base, false, &work, n);
+            self.give_back([std::mem::replace(&mut mask, all)]);
+        }
+        let next = self.three(n);
+        let to = next.each_ref().map(|t| &t.view);
+        let covers = if let Some(level) = level {
+            let own = so.now.each_ref();
+            self.layer_pass(e, &self.p.together, &to, &work, own, &mask, &[0.0; 16]);
+            let covers = level.covered.map(|c| {
+                let all = self.reach(e, &mask, &c, false, l.opacity, &work, n);
+                self.give_back([c]);
+                all
+            });
+            let old = std::mem::replace(&mut so.now, next);
+            self.give_up(old.into_iter().chain(level.before.into_iter().flatten()), so);
+            covers
+        } else {
+            let [a, b, d] = self.three(n);
+            {
+                let painted = self.painted_on(Spot::Content(l.id)).unwrap_or(&self.black);
+                let own = [painted, &self.black, &self.black];
+                self.layer_pass(e, &self.p.content, &[&a.view, &b.view, &d.view], &work, own, &mask, &[0.0; 16]);
+            }
+            let mut own = [a, b];
+            for f in &l.filters {
+                self.filter(e, f, &mut own, false, solo, n);
+            }
+            let [a, b] = own;
+            self.layer_pass(e, &self.p.put, &to, &work, [&a, &b, &d], &mask, &[0.0; 16]);
+            // Only asked for when something needs to know.
+            let is_asked = place.is_base || so.levels.last().is_some_and(|v| v.covered.is_some());
+            let covers = is_asked.then(|| self.reach(e, &mask, &a, true, l.opacity, &work, n));
+            let old = std::mem::replace(&mut so.now, next);
+            self.give_up(old, so);
+            self.give_back([a, b, d]);
+            covers
+        };
+        self.give_back([mask]);
+        let (Some(covers), Some(level)) = (covers, so.levels.last().cloned()) else { return };
+        if let Some(all) = level.covered {
+            let more = self.laid(e, &all, &covers, UNION, &work, n);
+            so.levels.last_mut().into_iter().for_each(|v| v.covered = Some(more.clone()));
+            self.give_up([all], so);
+        }
+        if place.is_base {
+            so.levels.last_mut().into_iter().for_each(|v| v.base = Some(covers.clone()));
+        } else {
+            self.give_back([covers]);
+        }
+    }
+
+    /// How much a layer covers: its mask, times what it is made of, times its opacity.
+    fn reach(
+        &mut self,
+        e: &mut wgpu::CommandEncoder,
+        mask: &Tex,
+        own: &Tex,
+        is_content: bool,
+        opacity: f32,
+        work: &Work,
+        n: u32,
+    ) -> Tex {
+        let to = self.spare(n, MASK);
+        let mut one = [0.0; 16];
+        (one[1], one[2]) = (1.0 - opacity, yes(is_content));
+        self.layer_pass(e, &self.p.mask_paint, &[&to.view], work, [own, &self.black, &self.black], mask, &one);
+        to
     }
 
     /// Its small picture, and a large one when it is wanted alone.

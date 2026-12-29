@@ -599,7 +599,7 @@ impl App {
             }
         };
         let erase = (self.now_tool() == Tool::Eraser) != ui.input(|i| i.modifiers.command);
-        if !layer.on {
+        if !project.is_shown(layer.id) {
             self.say("eyeoff", label("note.hidden_layer").to_owned());
             return;
         }

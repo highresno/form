@@ -99,7 +99,12 @@ fn name_of_item(layer: &Layer, id: u64) -> String {
 impl App {
     pub fn choose_layer(&mut self, layer: Option<u64>) {
         self.chosen.layer = layer;
+        self.chosen.more.clear();
         self.chosen.item = None;
+        // It must be there to see.
+        if let (Some(p), Some(id)) = (self.project(), layer) {
+            self.open_layers.extend(p.parents(id));
+        }
         self.choose_mask(None);
     }
 
@@ -107,6 +112,7 @@ impl App {
     pub fn choose_item(&mut self, layer: &Layer, id: u64) {
         self.open_layers.insert(layer.id);
         self.chosen.layer = Some(layer.id);
+        self.chosen.more.clear();
         self.chosen.item = Some(id);
         let is_painted = layer.mask(id).is_some_and(Mask::is_painted);
         self.choose_mask(is_painted.then_some(Spot::Mask(id)));
@@ -148,7 +154,7 @@ impl App {
         match (self.chosen.item, self.chosen.mask) {
             (Some(id), _) => self.delete_item(layer.id, id),
             (_, Some(spot)) if layer.cover(spot).is_some_and(|c| *c != layer.fresh(spot)) => self.clear_mask(spot),
-            _ => self.delete_layer(layer.id),
+            _ => self.delete_layers(),
         }
     }
 
@@ -167,7 +173,9 @@ impl App {
         let spot = if is_mask { Spot::Mask(id) } else { Spot::Filter(id) };
         let is_on = if is_mask { layer.is_on(spot) } else { layer.filter(id).is_some_and(|f| f.on) };
         let on = self.chosen.layer == Some(layer.id) && self.chosen.item == Some(id);
-        let before = if is_mask { 56.0 } else { 82.0 };
+        let deep = self.project().map_or(0, |p| p.parents(layer.id).len()) as f32 * super::layers::STEP;
+        let deep = if places.is_some() { deep } else { 0.0 };
+        let before = deep + if is_mask { 56.0 } else { 82.0 };
         let row =
             Row { words: &name, on, faded: !(is_on && layer.on), tall: tokens::ROW_INSIDE, before, ..Row::default() };
         let r = list_row(ui, ("inside", id), &row);
@@ -186,12 +194,12 @@ impl App {
             });
         }
         if is_mask {
-            self.cover_picture(ui, layer, spot, at(52.0));
+            self.cover_picture(ui, layer, spot, at(52.0 + deep));
         } else {
             let icon_name = if list == List::Filters { "adjust" } else { "filter" };
             self.drop_mask(ui, layer, spot, r.rect);
-            app_ui_kit::icon(ui.painter(), icon_name, at(50.0).center(), tokens::ICON_SMALL, tokens::TEXT_MUTED);
-            self.cover_picture(ui, layer, spot, at(76.0));
+            app_ui_kit::icon(ui.painter(), icon_name, at(50.0 + deep).center(), tokens::ICON_SMALL, tokens::TEXT_MUTED);
+            self.cover_picture(ui, layer, spot, at(76.0 + deep));
         }
         if r.clicked() {
             self.choose_item(layer, id);
@@ -219,11 +227,19 @@ impl App {
             self.item_drag = None;
             return;
         }
-        let (copies, ends) = ui.input(|i| (i.modifiers.alt, i.pointer.any_released() || !i.pointer.any_down()));
+        let links = ui.input(|i| i.modifiers.command);
+        let (copies, ends) =
+            ui.input(|i| (i.modifiers.alt || links, i.pointer.any_released() || !i.pointer.any_down()));
         if ends {
             self.item_drag = None;
         }
-        ui.set_cursor_icon(if copies { CursorIcon::Copy } else { CursorIcon::Grabbing });
+        ui.set_cursor_icon(if links {
+            CursorIcon::Alias
+        } else if copies {
+            CursorIcon::Copy
+        } else {
+            CursorIcon::Grabbing
+        });
         let Some(at) = ui.input(|i| i.pointer.latest_pos()).filter(|p| ui.clip_rect().contains(*p)) else { return };
         let Some(place) = places.iter().find(|p| p.rect.contains(at)) else { return };
         let Some(project) = self.project() else { return };
@@ -244,6 +260,10 @@ impl App {
         let stays =
             !copies && (beside.is_some_and(|(id, _)| id == from.2) || beside.is_none() && place.layer == from.0);
         if ends && !stays {
+            if links && from.1 == List::Masks {
+                self.link_item(from.2, place.layer);
+                return;
+            }
             self.drop_item(from, (place.layer, beside), copies);
         }
     }
@@ -257,7 +277,12 @@ impl App {
             }
             let Some(mut own) = p.layer_mut(layer).and_then(|l| take(l, list, id, copies)) else { return };
             match &mut own {
-                Moved::Mask(m) => m.id = now,
+                Moved::Mask(m) => {
+                    m.id = now;
+                    if copies {
+                        m.cover.link = 0;
+                    }
+                }
                 Moved::Filter(f) => f.id = now,
             }
             if let Some(l) = p.layer_mut(to.0) {
@@ -265,6 +290,20 @@ impl App {
             }
         });
         self.go_to_item(to.0, now);
+    }
+
+    /// The same mask in another layer too. What is done to one is done to both.
+    pub fn link_item(&mut self, id: u64, to: u64) {
+        let mut new = 0;
+        self.edit("cover.linked", |p| {
+            if p.link(Spot::Mask(id)).is_none() {
+                return;
+            }
+            let Some(mask) = p.layer_of(Spot::Mask(id)).and_then(|l| l.mask(id).cloned()) else { return };
+            new = p.new_id();
+            p.layer_mut(to).into_iter().for_each(|l| l.masks.push(Mask { id: new, ..mask.clone() }));
+        });
+        self.go_to_item(to, new);
     }
 
     /// The name of what he is in, with a way back to the layer.

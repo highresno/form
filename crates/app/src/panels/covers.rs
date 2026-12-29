@@ -5,9 +5,9 @@ use crate::app::{App, Workspace};
 use crate::view::tip;
 use app_engine::{Channel, Seen};
 use app_labels::{label, of};
-use app_project::{Cover, Layer, LayerKind, Spot};
+use app_project::{Cover, Layer, LayerKind, Mask, Spot};
 use app_ui_kit::tokens;
-use app_ui_kit::{Did, Spec, color_field, icon_button, menu_on_right, menu_row, separator, toggle, value, words};
+use app_ui_kit::{Did, Spec, color_field, icon, icon_button, menu_on_right, menu_row, separator, toggle, value, words};
 use egui::{Color32, CursorIcon, Key, Modifiers, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 /// Black to paint with, white to erase with: so it is every time he goes into a mask.
@@ -106,6 +106,11 @@ impl App {
             painter.line_segment([inner.left_top(), inner.right_bottom()], line);
             painter.line_segment([inner.right_top(), inner.left_bottom()], line);
         }
+        if layer.cover(spot).is_some_and(|c| c.link != 0) {
+            let place = rect.right_bottom() - vec2(4.0, 4.0);
+            painter.circle_filled(place, 6.5, tokens::SURFACE);
+            icon(painter, "link", place, 10.0, tokens::ACCENT);
+        }
         if self.chosen.mask == Some(spot) {
             chosen_edge(ui, rect);
         }
@@ -141,6 +146,7 @@ impl App {
 
     fn go_into(&mut self, layer: u64, spot: Spot) {
         self.chosen.layer = Some(layer);
+        self.chosen.more.clear();
         self.chosen.item = match spot {
             Spot::Mask(id) | Spot::Filter(id) => Some(id),
             _ => None,
@@ -175,6 +181,20 @@ impl App {
                 self.delete_item(layer.id, id);
             }
         }
+        if layer.cover(spot).is_some_and(|c| c.link != 0)
+            && menu_row(ui, Some("link"), label("cover.unlink"), "", false, true)
+        {
+            self.edit_cover("cover.unlink", spot, |c| c.link = 0);
+        }
+        separator(ui);
+        if menu_row(ui, Some("copy"), label("cover.copy"), "", false, true) {
+            let own = match spot {
+                Spot::Mask(id) => layer.mask(id).cloned(),
+                _ => layer.cover(spot).map(|c| Mask { cover: c.clone(), ..Mask::painted() }),
+            };
+            self.copied_mask = own.map(|m| (spot, m));
+        }
+        self.paste_rows(ui, layer, spot);
         separator(ui);
         let is_alone = self.is_alone && self.chosen.mask == Some(spot);
         if menu_row(ui, Some("mask"), label("cover.alone"), "Alt", is_alone, true) {
@@ -187,6 +207,43 @@ impl App {
     }
 
     // ---- to another layer ----
+
+    /// What he took a copy of goes here: a mask from a list into the list, another in place of this one.
+    pub fn paste_rows(&mut self, ui: &mut Ui, layer: &Layer, spot: Spot) {
+        let copied = self.copied_mask.clone();
+        let is_listed = matches!(copied, Some((Spot::Mask(_), _)));
+        // Another mask than a listed one has no list to go to when he is in one.
+        let fits = copied.is_some() && (is_listed || !matches!(spot, Spot::Mask(_)));
+        if menu_row(ui, None, label("cover.paste"), "", false, fits)
+            && let Some((_, mask)) = &copied
+        {
+            if is_listed {
+                let mask = Mask { cover: Cover { link: 0, ..mask.cover.clone() }, ..mask.clone() };
+                self.add_inside(layer.id, "cover.paste", |l, id| l.masks.push(Mask { id, ..mask }));
+            } else {
+                self.edit_cover("cover.paste", spot, |c| *c = Cover { link: 0, ..mask.cover.clone() });
+            }
+        }
+        let is_there = copied
+            .as_ref()
+            .is_some_and(|(from, _)| *from != spot && self.project().is_some_and(|p| p.cover(*from).is_some()));
+        if menu_row(ui, Some("link"), label("cover.paste_linked"), "", false, fits && is_there)
+            && let Some((from, _)) = copied
+        {
+            match from {
+                Spot::Mask(id) => self.link_item(id, layer.id),
+                _ => self.link_cover(from, spot),
+            }
+        }
+    }
+
+    fn link_cover(&mut self, from: Spot, to: Spot) {
+        self.edit("cover.linked", |p| {
+            if let Some(same) = p.link(from) {
+                p.cover_mut(to).into_iter().for_each(|c| *c = same.clone());
+            }
+        });
+    }
 
     /// The mask hangs under the pointer.
     fn carry(&mut self, ui: &Ui, spot: Spot, rect: Rect) {
@@ -202,8 +259,14 @@ impl App {
             painter.image(id, place, WHOLE, Color32::WHITE.gamma_multiply(0.8));
         }
         painter.rect_stroke(place, tokens::RADIUS_SMALL, Stroke::new(1.0, tokens::ACCENT), StrokeKind::Inside);
-        let copies = ui.input(|i| i.modifiers.alt);
-        ui.set_cursor_icon(if copies { CursorIcon::Copy } else { CursorIcon::Grabbing });
+        let (copies, links) = ui.input(|i| (i.modifiers.alt, i.modifiers.command));
+        ui.set_cursor_icon(if links {
+            CursorIcon::Alias
+        } else if copies {
+            CursorIcon::Copy
+        } else {
+            CursorIcon::Grabbing
+        });
     }
 
     /// Takes the mask he drags, when he lets go of it over `row`.
@@ -218,14 +281,20 @@ impl App {
             return;
         }
         self.mask_drag = None;
-        let copies = ui.input(|i| i.modifiers.alt);
+        let (copies, links) = ui.input(|i| (i.modifiers.alt, i.modifiers.command));
+        if links {
+            self.link_cover(from, to);
+            self.go_into(layer.id, to);
+            return;
+        }
         self.edit(if copies { "cover.copied" } else { "cover.replaced" }, |p| {
             let Some(moved) = p.cover(from).cloned() else { return };
             if let Some(old) = p.cover_mut(from).filter(|_| !copies) {
                 *old = Cover::default();
             }
             if let Some(new) = p.cover_mut(to) {
-                *new = moved;
+                // A copy goes its own way.
+                *new = Cover { link: if copies { 0 } else { moved.link }, ..moved };
             }
         });
         self.go_into(layer.id, to);
