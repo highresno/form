@@ -105,7 +105,7 @@ pub fn carry(s: &Surf, base: &[[DVec3; 2]], h: u32) -> f64 {
     edge_angle(s, base, g) + PI - edge_angle(s, base, h)
 }
 
-pub fn grow(s: &Surf, bend: &Bend, pulls: &[Pull], length: f64) -> Field {
+pub fn grow(s: &Surf, bend: &Bend, wide: &Bend, detail: f64, pulls: &[Pull], length: f64) -> Field {
     let count = s.f.len();
     let base: Vec<[DVec3; 2]> = (0..count)
         .map(|f| {
@@ -121,6 +121,9 @@ pub fn grow(s: &Surf, bend: &Bend, pulls: &[Pull], length: f64) -> Field {
         let [a, b, c] = bend.form(s, &base, f);
         let (half, off) = ((a - c) / 2.0, b);
         let uneven = half.hypot(off) * 2.0 * length;
+        let [a, b, c] = wide.form(s, &base, f);
+        let left = ((a - c) / 2.0).hypot(b) * 2.0 * length;
+        let uneven = uneven.min(left * 2.0 + uneven * detail * detail);
         let along = off.atan2(half) / 2.0;
         let w = 0.06 * uneven.min(1.0).powi(2);
         wish[f] += four(along) * w;

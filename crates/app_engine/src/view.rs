@@ -66,7 +66,7 @@ impl Channel {
     }
 }
 
-/// A line on the model, in the world of the model. Width in points.
+/// A line on the model, in the world of the model. Width in points; below zero it is not seen through the model.
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
 pub struct Line {

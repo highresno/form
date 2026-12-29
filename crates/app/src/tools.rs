@@ -572,7 +572,9 @@ impl App {
             return;
         }
         let Some(project) = self.project() else { return };
-        let Some((_, normal)) = self.hover.at else { return };
+        if self.hover.at.is_none() {
+            return;
+        }
         let layer = match self.chosen.layer.and_then(|id| project.layer(id)) {
             Some(l) => l.clone(),
             None => {
@@ -593,7 +595,7 @@ impl App {
             return;
         }
         let [_, hardness, flow, grain] = self.settings.brush;
-        let side = eye.map_or(normal, |e| e.towards(self.hover.at.map_or(Vec3::ZERO, |p| p.0)));
+        let side = eye.map_or(Vec3::ZERO, |e| e.towards(self.hover.at.map_or(Vec3::ZERO, |p| p.0)));
         let mut stroke = Stroke {
             to,
             erase,
@@ -632,9 +634,12 @@ impl App {
                 None => shaped.from_flat(flat(p)),
             };
             let Some((at, ..)) = place else { continue };
-            let is_far = stroke.points.last().is_none_or(|l| Vec3::new(l[0], l[1], l[2]).distance(at) > least);
-            if is_far {
-                stroke.points.push([at.x, at.y, at.z, press]);
+            let far = stroke.points.last().map_or(f32::INFINITY, |l| Vec3::new(l[0], l[1], l[2]).distance(at));
+            // Off one thing and onto another: nothing is painted in between.
+            let step = eye.map_or(0.0, |e| e.point_size(at) * 14.0);
+            let is_lifted = far.is_finite() && far > step.max(stroke.radius);
+            if far > least {
+                stroke.points.push([at.x, at.y, at.z, if is_lifted { -press } else { press }]);
             }
         }
     }

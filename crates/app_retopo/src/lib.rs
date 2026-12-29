@@ -187,14 +187,18 @@ pub fn remesh(
             all
         })
         .collect();
-    // Now and then a grid folds over itself. A little finer, it does not.
+    // Now and then a grid folds over itself. Another way along the relief, or a little finer,
+    // it does not.
     let mut best: Option<(usize, QuadMesh)> = None;
-    for finer in [1.0, 1.25, 1.6, 2.2] {
+    for (finer, relief) in [(1.0, false), (1.0, true), (1.25, false), (1.6, true), (2.2, false)] {
         let settings = Settings { quads: (f64::from(wanted.quads) * finer) as u32, ..wanted.clone() };
-        let Some(mesh) = lay(piece, part, &settings, &steps) else { continue };
+        let Some(mesh) = lay(piece, part, &settings, &steps, relief) else { continue };
         let faults = faults(&mesh, piece);
-        if best.as_ref().is_none_or(|b| faults < b.0) {
+        // More quads than he asked for must be worth it.
+        if best.as_ref().is_none_or(|b| faults * 2 < b.0) {
             best = Some((faults, mesh));
+        } else if finer > 1.0 && faults > 12 {
+            break;
         }
         if best.as_ref().is_some_and(|b| b.0 == 0) || settings.quads > 4000 {
             break;
@@ -205,6 +209,15 @@ pub fn remesh(
         mirror::double(&mut mesh, axis, at, size * 1e-3);
     }
     Some(mesh)
+}
+
+/// How many times to even normals out to reach about one quad and a half.
+fn wide_rounds(s: &surf::Surf, quad: f64) -> usize {
+    let count = s.f.len().max(1);
+    let area: f64 = (0..s.f.len()).map(|f| s.cross(f).length() / 2.0).sum();
+    let edge = (area / count as f64 * 2.3).sqrt();
+    // Evening out spreads as the root of the number of times.
+    ((quad * 1.5 / edge).powi(2) as usize).clamp(6, 150)
 }
 
 /// Quads that lie on their back, triangles, and holes that the model does not have.
@@ -245,7 +258,7 @@ pub fn share(pieces: &[&Piece], quads: u32) -> Vec<u32> {
     weight.iter().map(|w| (f64::from(quads) * w / whole).max(least) as u32).collect()
 }
 
-fn lay(piece: &Piece, part: u32, settings: &Settings, steps: &[Step]) -> Option<QuadMesh> {
+fn lay(piece: &Piece, part: u32, settings: &Settings, steps: &[Step], relief: bool) -> Option<QuadMesh> {
     let clock = std::time::Instant::now();
     let area = piece.area();
     if area <= 0.0 {
@@ -287,7 +300,11 @@ fn lay(piece: &Piece, part: u32, settings: &Settings, steps: &[Step]) -> Option<
         s.find_corners(quad * 0.3);
     }
     let bend = field::Bend::new(&s, (6.0 - 5.0 * detail) as usize);
-    let field = field::grow(&s, &bend, &pulls, quad);
+    // Relief that lies on a face, such as a pressed cross, is not to turn the quads: what is left of the bend when the
+    // surface is evened out over a few quads decides. With more detail the relief counts too.
+    let wide = field::Bend::new(&s, wide_rounds(&s, quad));
+    let field =
+        field::grow(&s, &bend, &wide, if relief { 1.0 } else { ((detail - 0.25) / 0.75).max(0.0) }, &pulls, quad);
     log::debug!("{:?} field: {} odd points", clock.elapsed(), field.odd_points(&s).iter().filter(|o| **o).count());
     let denser: Vec<(&[Vec3], f32, f32)> = steps
         .iter()

@@ -235,9 +235,9 @@ pub struct Stroke {
     /// How grainy the brush is.
     pub grain: f32,
     pub seed: u32,
-    /// Every point with the pressure there.
+    /// Every point with the pressure there. Below zero: the brush was lifted before it.
     pub points: Vec<[f32; 4]>,
-    /// The side it was painted from; the back is left alone.
+    /// The side it was painted from; the back is left alone. Zero on the flat map, where all of it is seen.
     pub side: Vec3,
     pub mirror: [bool; 3],
 }

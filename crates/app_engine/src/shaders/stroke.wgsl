@@ -11,21 +11,23 @@ struct Put { color: vec3f, flow: f32, erase: f32, x: f32, y: f32, z: f32 }
     let place = textureLoad(places, p, 0);
     if (place.w < .5) { discard; }
     let P = place.xyz * u.flip.xyz;
-    var d = 1e3;
     let first = u32(u.first);
+    var d = distance(P, points[first].xyz) / max(abs(points[first].w), .02);
     let count = u32(u.count);
-    if (count == 1u) { d = distance(P, points[first].xyz) / max(points[first].w, .02); }
     for (var i = first; i + 1u < first + count; i++) {
         let a = points[i];
-        let b = points[i + 1u] - a;
+        // Below zero: the brush was lifted before that point.
+        let next = points[i + 1u];
+        if (next.w < 0.) { d = min(d, distance(P, next.xyz) / max(-next.w, .02)); continue; }
+        let b = vec4f(next.xyz, next.w) - vec4f(a.xyz, abs(a.w));
         let t = clamp(dot(P - a.xyz, b.xyz) / max(dot(b.xyz, b.xyz), 1e-12), 0., 1.);
-        let c = a + b * t;
+        let c = vec4f(a.xyz, abs(a.w)) + b * t;
         d = min(d, distance(P, c.xyz) / max(c.w, .02));
     }
     var a = 1. - smoothstep(u.radius * u.hardness * .98, u.radius, d);
     if (a <= 0.) { discard; }
     let N = textureLoad(normals, p, 0).xyz * u.flip.xyz;
-    a *= smoothstep(-.25, .15, dot(N, u.side.xyz));
+    if (any(u.side.xyz != vec3f(0.))) { a *= smoothstep(-.25, .15, dot(N, u.side.xyz)); }
     if (u.grain > 0.) {
         let g = fbm(P * 22. + u.seed);
         a *= mix(1., smoothstep(.62 - a * .35, .72, g + a * .18), u.grain);

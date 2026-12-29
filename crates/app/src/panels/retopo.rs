@@ -157,7 +157,7 @@ impl App {
 
     fn whole_values(&mut self, ui: &mut Ui, project: &Project) {
         heading(ui, label("retopo.automatic"));
-        let (s, start) = (&project.retopo.settings, app_retopo::Settings::default());
+        let (s, start) = (&project.retopo.settings, app_project::Retopo::default().settings);
         let mut quads = s.quads as f32;
         let did =
             value(ui, label("retopo.quads"), &mut quads, Spec::whole(100.0, 50_000.0, start.quads as f32).curved());

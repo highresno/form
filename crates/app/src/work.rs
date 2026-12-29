@@ -116,7 +116,8 @@ pub fn open(post: &Post, path: PathBuf) {
 }
 
 pub fn sample(post: &Post, code: &str) {
-    if let Some(source) = app_mesh::sample(code) {
+    if let Some(mut source) = app_mesh::sample(code) {
+        source.name = app_labels::of("sample", code);
         fresh(post, source);
     }
 }

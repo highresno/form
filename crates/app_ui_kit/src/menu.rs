@@ -56,7 +56,15 @@ pub fn menu_under<R>(r: &Response, stays: bool, add: impl FnOnce(&mut Ui) -> R) 
     Popup::menu(r)
         .close_behavior(behavior)
         .gap(2.0)
-        .show(|ui| egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height() * 0.7).show(ui, add).inner)
+        .show(|ui| {
+            egui::ScrollArea::vertical()
+                .max_height(ui.ctx().content_rect().height() * 0.7)
+                .show(ui, |ui| {
+                    ui.set_width(tokens::MENU_WIDTH);
+                    add(ui)
+                })
+                .inner
+        })
         .map(|r| r.inner)
 }
 

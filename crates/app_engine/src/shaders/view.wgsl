@@ -147,6 +147,8 @@ struct L { @builtin(position) at: vec4f, @location(0) color: vec4f, @location(1)
     // Towards the eye, so that the model does not cover the lines that lie on it.
     var a = u.clip * vec4f(l.a + lifted(u.eye.xyz - l.a * u.eye.w), 1.);
     var b = u.clip * vec4f(l.b + lifted(u.eye.xyz - l.b * u.eye.w), 1.);
+    // Less than no width: not seen through the model.
+    if (l.width < 0. && u.window.x < 1.) { return L(vec4f(2., 2., 2., 1.), vec4f(0.), 0., 1.); }
     let near = 1e-3;
     if (a.w < near && b.w < near) { return L(vec4f(2., 2., 2., 1.), vec4f(0.), 0., 1.); }
     if (a.w < near) { a = mix(a, b, (near - a.w) / (b.w - a.w)); }
@@ -156,7 +158,7 @@ struct L { @builtin(position) at: vec4f, @location(0) color: vec4f, @location(1)
     let pb = b.xy / b.w * s;
     let d = pb - pa;
     let dir = select(vec2f(1., 0.), d / max(length(d), 1e-6), length(d) > 1e-4);
-    let half_ = l.width * u.window.w * .5 + 1.;
+    let half_ = abs(l.width) * u.window.w * .5 + 1.;
     let end = f32(v == 1u || v == 2u || v == 4u);
     let side = select(-1., 1., v == 2u || v == 4u || v == 5u);
     var c = select(a, b, end > .5);

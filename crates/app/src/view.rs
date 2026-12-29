@@ -821,16 +821,16 @@ fn ground(model: &app_project::Model, to: &mut Vec<Line>) {
         for part in 0..12 {
             let (a, b) = (-end + end / 6.0 * part as f32, -end + end / 6.0 * (part + 1) as f32);
             let far = (((a + b) / 2.0).hypot(at) / end).min(1.0);
-            let part = 0.5 * (1.0 - far * far);
+            let part = 0.4 * (1.0 - far * far);
             if part < 0.02 {
                 continue;
             }
             let color = |is_axis: bool, axis: usize| {
-                if is_axis { shown(tokens::AXES[axis], part) } else { shown(tokens::LINE, part * 1.3) }
+                if is_axis { shown(tokens::AXES[axis], part) } else { shown(tokens::LINE, part) }
             };
             let p = |u: f32, v: f32| Vec3::new(x + u, y + v, low.z);
-            to.push(line(p(a, at), p(b, at), 1.0, color((y + at).abs() < step * 0.01, 0)));
-            to.push(line(p(at, a), p(at, b), 1.0, color((x + at).abs() < step * 0.01, 1)));
+            to.push(line(p(a, at), p(b, at), -1.0, color((y + at).abs() < step * 0.01, 0)));
+            to.push(line(p(at, a), p(at, b), -1.0, color((x + at).abs() < step * 0.01, 1)));
         }
     }
 }

@@ -27,7 +27,13 @@ fn main() {
         let own = shares[i];
         let own = if only.is_some() { quads as u32 } else { own };
         let clock = std::time::Instant::now();
-        let Some(m) = remesh(piece, i as u32, &Settings { quads: own, ..Settings::default() }, &steps, &mirrors) else {
+        let Some(m) = remesh(
+            piece,
+            i as u32,
+            &Settings { quads: own, sharp: env("SHARP", 35.0), detail: env("DETAIL", 0.25), ..Settings::default() },
+            &steps,
+            &mirrors,
+        ) else {
             println!("part {i} failed");
             continue;
         };
@@ -85,4 +91,7 @@ fn draw(mesh: &QuadMesh, path: &str, turn: f32) {
     if let Err(e) = picture.save(path) {
         println!("{e}");
     }
+}
+fn env(name: &str, or: f32) -> f32 {
+    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or)
 }

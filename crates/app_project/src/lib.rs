@@ -46,7 +46,7 @@ pub struct Retopo {
 impl Default for Retopo {
     fn default() -> Self {
         Self {
-            settings: app_retopo::Settings { quads: 1200, ..Default::default() },
+            settings: app_retopo::Settings { quads: 2400, ..Default::default() },
             mirror: [false; 3],
             steps: Vec::new(),
             finer: BTreeMap::new(),

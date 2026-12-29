@@ -101,7 +101,7 @@ impl Moving {
     pub fn frame(&mut self, [low, high]: [Vec3; 2]) {
         let c = self.end();
         let round = (high - low).length().max(1e-6) / 2.0;
-        self.go(Camera { target: (low + high) / 2.0, distance: round / (FIELD / 2.0).sin() * 0.98, ..c });
+        self.go(Camera { target: (low + high) / 2.0, distance: round / (FIELD / 2.0).sin() * 1.08, ..c });
     }
 }
 

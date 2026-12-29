@@ -107,9 +107,9 @@ pub fn value(ui: &mut Ui, words: &str, v: &mut f32, spec: Spec) -> Did {
 /// The same on the bar over a picture.
 pub fn value_small(ui: &mut Ui, words: &str, v: &mut f32, spec: Spec) -> Did {
     let name = ui.painter().layout_no_wrap(words.to_owned(), Type::Label.font(), tokens::TEXT_MUTED).size().x;
-    let (rect, _) = ui.allocate_exact_size(vec2(name + 8.0 + 62.0, tokens::CONTROL_SMALL), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(name + 8.0 + 70.0 + 10.0, tokens::CONTROL_SMALL), Sense::hover());
     text(ui.painter(), rect.left_center(), Align2::LEFT_CENTER, words, Type::Label, tokens::TEXT_MUTED, name + 2.0);
-    scale(ui, Rect::from_min_max(pos2(rect.min.x + name + 8.0, rect.min.y), rect.max), words, v, spec)
+    scale(ui, Rect::from_min_max(pos2(rect.min.x + name + 8.0, rect.min.y), rect.max - vec2(10.0, 0.0)), words, v, spec)
 }
 
 #[derive(Clone, Default)]
@@ -172,7 +172,7 @@ fn scale(ui: &mut Ui, rect: Rect, words: &str, v: &mut f32, spec: Spec) -> Did {
         );
     }
     let x = rect.min.x + rect.width() * spec.to_part(*v);
-    ui.painter().vline(x, base - 9.0..=base, Stroke::new(2.0, tokens::ACCENT));
+    ui.painter().vline(x, base - 6.0..=base, Stroke::new(2.0, tokens::ACCENT));
     let mut right = rect.max.x - 4.0;
     let y = rect.center().y - 4.0;
     if !spec.unit.is_empty() {
