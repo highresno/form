@@ -1,0 +1,13 @@
+[package]
+name = "app_ui_kit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+egui.workspace = true
+kurbo = "0.13"

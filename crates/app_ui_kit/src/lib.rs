@@ -1,0 +1,44 @@
+//! The parts every panel is made of. Nothing else draws a button, a value or a row. See COMPONENTS.md.
+
+mod buttons;
+mod icons;
+mod menu;
+mod picker;
+mod rows;
+pub mod tokens;
+mod values;
+
+pub use buttons::{button, chip, icon_button, icon_button_at, segmented, tab, tool_button};
+pub use icons::{exists, icon};
+pub use menu::{Pick, dropdown, menu_heading, menu_row, menu_under, separator};
+pub use picker::{color_field, swatch};
+pub use rows::{Row, heading, line, list_row, name_field, note_line, plate, toggle, words};
+pub use values::{Did, Spec, value, value_small};
+
+use egui::{Align2, Color32, Painter, Pos2, Rect, Response, Ui};
+use tokens::Type;
+
+/// Words in one line, cut with dots when there is no room. Gives how wide they became.
+pub fn text(painter: &Painter, at: Pos2, align: Align2, words: &str, kind: Type, color: Color32, most: f32) -> f32 {
+    let mut job = egui::text::LayoutJob::simple_singleline(words.to_owned(), kind.font(), color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(most.max(4.0));
+    let galley = painter.layout_job(job);
+    let rect = align.anchor_size(at, galley.size());
+    let wide = galley.size().x;
+    painter.galley(rect.min, galley, color);
+    wide
+}
+
+pub fn tip(response: Response, words: &str) -> Response {
+    if words.is_empty() {
+        response
+    } else {
+        response.on_hover_text(egui::RichText::new(words).font(Type::Label.font()))
+    }
+}
+
+/// A panel: its fill and its edge.
+pub fn area(ui: &Ui, rect: Rect) {
+    let stroke = egui::Stroke::new(tokens::HAIRLINE, tokens::LINE);
+    ui.painter().rect(rect, tokens::RADIUS, tokens::SURFACE, stroke, egui::StrokeKind::Inside);
+}

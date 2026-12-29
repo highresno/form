@@ -33,14 +33,7 @@ pub fn lay_part(piece: &Piece, laying: &Laying) -> Option<QuadMesh> {
 impl Laying {
     /// What to do for each part that is not locked.
     pub fn all(retopo: &Retopo, model: &Model, pieces: &[Arc<Piece>]) -> Vec<Self> {
-        let mirrors: Vec<(usize, f32)> = (0..3)
-            .filter(|&k| retopo.mirror[k])
-            .map(|k| {
-                // Around zero when the model stands there, else through its middle.
-                let is_centered = model.middle[k].abs() < model.size * 0.02;
-                (k, if is_centered { 0.0 } else { model.middle[k] })
-            })
-            .collect();
+        let mirrors = mirrors(retopo, model);
         let shares = shares(retopo, pieces);
         let bounds: Vec<[Vec3; 2]> = pieces.iter().map(|p| p.bounds()).collect();
         let twin = |i: usize| -> Option<Twin> {
@@ -72,6 +65,13 @@ impl Laying {
             })
             .collect()
     }
+}
+
+/// The sides that are alike: which way, and where the mirror stands. Around zero when the model stands there, else
+/// through its middle.
+pub fn mirrors(retopo: &Retopo, model: &Model) -> Vec<(usize, f32)> {
+    let at = |k: usize| if model.middle[k].abs() < model.size * 0.02 { 0.0 } else { model.middle[k] };
+    (0..3).filter(|&k| retopo.mirror[k]).map(|k| (k, at(k))).collect()
 }
 
 fn shares(retopo: &Retopo, pieces: &[Arc<Piece>]) -> Vec<u32> {
@@ -132,10 +132,7 @@ impl Shape {
             }
         }
         let mut idle = Vec::new();
-        let mirrors: Vec<(usize, f32)> = (0..3)
-            .filter(|&k| retopo.mirror[k])
-            .map(|k| (k, if model.middle[k].abs() < model.size * 0.02 { 0.0 } else { model.middle[k] }))
-            .collect();
+        let mirrors = mirrors(retopo, model);
         for item in retopo.steps.iter().filter(|s| s.on && !s.step.is_before()) {
             let mut all = vec![(*item.step).clone()];
             for &(axis, at) in &mirrors {
@@ -217,7 +214,23 @@ impl Surface {
             Some(u) => u,
             None => app_uv::unwrap(&mesh, &project.uv),
         };
-        let normals = corner_normals(&mesh, project.uv.angle);
+        Self::with(mesh, unwrap, project.uv.angle)
+    }
+
+    /// Without a flat map: to look at while he drags.
+    pub fn quick(mesh: QuadMesh, project: &Project) -> Self {
+        let (faces, edges) = (mesh.faces.len(), mesh.edges().ends.len());
+        let unwrap = Unwrap {
+            at: vec![[Vec2::ZERO; 4]; faces],
+            island_of: vec![0; faces],
+            is_seam: vec![false; edges],
+            ..Unwrap::default()
+        };
+        Self::with(mesh, unwrap, project.uv.angle)
+    }
+
+    fn with(mesh: QuadMesh, unwrap: Unwrap, angle: f32) -> Self {
+        let normals = corner_normals(&mesh, angle);
         let (triangles, from) = mesh.triangles();
         let cage = mesh.point_normals();
         let mut corners: Vec<Corner> = Vec::with_capacity(triangles.len() * 3);

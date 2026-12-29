@@ -52,3 +52,11 @@ debug = false
 [profile.release]
 lto = "thin"
 strip = "symbols"
+
+# As fast to run as the finished one, much faster to build.
+[profile.quick]
+inherits = "release"
+lto = false
+incremental = true
+codegen-units = 16
+strip = false

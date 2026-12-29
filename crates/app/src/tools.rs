@@ -1,0 +1,695 @@
+//! What the hand does on the model: the tools, what they point at, and what is held.
+
+use crate::app::{App, Workspace};
+use crate::camera::Eye;
+use crate::work::Shaped;
+use app_engine::Line;
+use app_labels::label;
+use app_mesh::{Bvh, NONE};
+use app_project::{Layer, LayerKind, Stroke, StrokeTo};
+use app_retopo::steps::{self, Step};
+use app_ui_kit::tokens;
+use app_uv::Place;
+use egui::{Color32, Key, Modifiers, Pos2, Ui};
+use glam::{Vec2, Vec3};
+use std::sync::Arc;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tool {
+    Select,
+    Guide,
+    Density,
+    Move,
+    Relax,
+    AddLoop,
+    RemoveLoop,
+    Seam,
+    Island,
+    Brush,
+    Eraser,
+}
+
+impl Tool {
+    pub fn all(workspace: Workspace) -> &'static [Self] {
+        match workspace {
+            Workspace::Retopo => {
+                &[Self::Select, Self::Guide, Self::Density, Self::Move, Self::AddLoop, Self::RemoveLoop, Self::Relax]
+            }
+            Workspace::Uv => &[Self::Seam, Self::Island],
+            Workspace::Bake => &[],
+            Workspace::Paint => &[Self::Brush, Self::Eraser],
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Select => "tool.select",
+            Self::Guide => "tool.guide",
+            Self::Density => "tool.density",
+            Self::Move => "tool.move",
+            Self::Relax => "tool.relax",
+            Self::AddLoop => "tool.add_loop",
+            Self::RemoveLoop => "tool.remove_loop",
+            Self::Seam => "tool.seam",
+            Self::Island => "tool.island",
+            Self::Brush => "tool.brush",
+            Self::Eraser => "tool.eraser",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Select => "cursor",
+            Self::Guide => "guide",
+            Self::Density => "density",
+            Self::Move => "move",
+            Self::Relax => "relax",
+            Self::AddLoop => "addloop",
+            Self::RemoveLoop => "removeloop",
+            Self::Seam => "seam",
+            Self::Island => "island",
+            Self::Brush => "brush",
+            Self::Eraser => "eraser",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Select => "Q",
+            Self::Guide => "D",
+            Self::Density => "T",
+            Self::Move | Self::Island => "G",
+            Self::Relax => "W",
+            Self::AddLoop => "Ctrl+R",
+            Self::RemoveLoop => "Shift+R",
+            Self::Seam | Self::Eraser => "E",
+            Self::Brush => "B",
+        }
+    }
+
+    pub fn keys(workspace: Workspace) -> &'static [(Self, Modifiers, Key)] {
+        const NONE: Modifiers = Modifiers::NONE;
+        match workspace {
+            Workspace::Retopo => &[
+                (Tool::AddLoop, Modifiers::COMMAND, Key::R),
+                (Tool::RemoveLoop, Modifiers::SHIFT, Key::R),
+                (Tool::Select, NONE, Key::Q),
+                (Tool::Guide, NONE, Key::D),
+                (Tool::Density, NONE, Key::T),
+                (Tool::Move, NONE, Key::G),
+                (Tool::Relax, NONE, Key::W),
+            ],
+            Workspace::Uv => &[(Tool::Seam, NONE, Key::E), (Tool::Island, NONE, Key::G)],
+            Workspace::Bake => &[],
+            Workspace::Paint => &[(Tool::Brush, NONE, Key::B), (Tool::Eraser, NONE, Key::E)],
+        }
+    }
+
+    /// Works on an area around the pointer.
+    pub fn has_area(self) -> bool {
+        matches!(self, Self::Density | Self::Relax | Self::Brush | Self::Eraser)
+    }
+}
+
+/// What he is in the middle of.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum Hold {
+    #[default]
+    None,
+    Turn(egui::PointerButton),
+    Pan(egui::PointerButton),
+    Zoom(egui::PointerButton),
+    /// A line on the model for a guide, denser quads, or to relax along.
+    Line(Vec<Vec3>),
+    Point {
+        at: Vec3,
+        by: Vec3,
+    },
+    Island {
+        at: Vec3,
+        by: Vec2,
+    },
+    Paint {
+        layer: u64,
+        stroke: Stroke,
+    },
+    /// The size of the brush, or how hard it is, by moving the mouse.
+    Size {
+        hard: bool,
+        start: f32,
+        from: Pos2,
+    },
+    /// The press that ended the last one is still down.
+    Swallow,
+}
+
+impl Hold {
+    pub fn is_none(&self) -> bool {
+        *self == Self::None
+    }
+}
+
+/// What is under the pointer.
+#[derive(Default)]
+pub struct Hover {
+    /// On the surface: where, which way it faces.
+    pub at: Option<(Vec3, Vec3)>,
+    /// Shows what a press would do.
+    pub lines: Vec<Line>,
+    pub edge: Option<Edge>,
+    pub point: Option<Vec3>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Edge {
+    pub edge: u32,
+    pub place: f32,
+    /// Whether a press does anything.
+    pub works: bool,
+}
+
+pub fn line(a: Vec3, b: Vec3, width: f32, color: Color32) -> Line {
+    Line { a: a.into(), width, b: b.into(), color: color.to_srgba_unmultiplied() }
+}
+
+pub fn path(points: &[Vec3], width: f32, color: Color32, to: &mut Vec<Line>) {
+    to.extend(points.windows(2).map(|p| line(p[0], p[1], width, color)));
+}
+
+/// Where a ray meets some triangles: the place, which way it faces, and the triangle.
+pub fn hit(tree: &Bvh, corners: impl Fn(u32) -> [Vec3; 3], (from, along): (Vec3, Vec3)) -> Option<(Vec3, Vec3, u32)> {
+    let hit = tree.ray(from, along, f32::INFINITY)?;
+    let [a, b, c] = corners(hit.triangle);
+    let normal = (b - a).cross(c - a).normalize_or_zero();
+    Some((from + along * hit.distance, normal, hit.triangle))
+}
+
+impl Shaped {
+    pub fn hit(&self, ray: (Vec3, Vec3)) -> Option<(Vec3, Vec3, u32)> {
+        let c = &self.surface.corners;
+        hit(&self.surface.tree, |t| [0, 1, 2].map(|k| c[t as usize * 3 + k].point), ray)
+    }
+
+    /// The place on the model for a place on the flat map, V down.
+    pub fn from_flat(&self, uv: Vec2) -> Option<(Vec3, Vec3, u32)> {
+        let hit = self.flat_tree.ray(uv.extend(1.0), Vec3::NEG_Z, 2.0)?;
+        let [a, b, c] = [0, 1, 2].map(|k| self.surface.corners[hit.triangle as usize * 3 + k]);
+        let w = hit.weights;
+        let at = a.point * w.x + b.point * w.y + c.point * w.z;
+        Some((at, (b.point - a.point).cross(c.point - a.point).normalize_or_zero(), hit.triangle))
+    }
+
+    pub fn face(&self, triangle: u32) -> u32 {
+        self.surface.from.get(triangle as usize).copied().unwrap_or(0)
+    }
+
+    /// The edge of the face that is nearest, and how far along it.
+    fn edge_near(&self, triangle: u32, at: Vec3) -> Option<(u32, f32)> {
+        let own = self.edges.of_face.get(self.face(triangle) as usize)?;
+        let mut best = None;
+        let mut least = f32::INFINITY;
+        for &e in own.iter().filter(|e| **e != NONE) {
+            let [a, b] = self.ends(e);
+            let d = b - a;
+            let t = ((at - a).dot(d) / d.length_squared().max(1e-30)).clamp(0.0, 1.0);
+            let far = at.distance(a + d * t);
+            if far < least {
+                least = far;
+                best = Some((e, t));
+            }
+        }
+        best
+    }
+
+    fn ends(&self, edge: u32) -> [Vec3; 2] {
+        self.edges.ends[edge as usize].map(|i| self.surface.mesh.points[i as usize])
+    }
+
+    fn edge_line(&self, edge: u32, width: f32, color: Color32) -> Line {
+        let [a, b] = self.ends(edge);
+        line(a, b, width, color)
+    }
+
+    /// The loop that would be added there.
+    fn loop_there(&self, edge: u32, place: f32) -> Option<Vec<Line>> {
+        let mut mesh = (*self.surface.mesh).clone();
+        let first = mesh.points.len() as u32;
+        if !steps::add_loop(&mut mesh, &self.edges, edge, place, None) {
+            return None;
+        }
+        let mut out = Vec::new();
+        for face in &mesh.faces {
+            let c = app_mesh::QuadMesh::corners(face);
+            for k in 0..c.len() {
+                let (a, b) = (c[k], c[(k + 1) % c.len()]);
+                if a >= first && b >= first && a < b {
+                    out.push(line(mesh.points[a as usize], mesh.points[b as usize], 2.5, tokens::ACCENT));
+                }
+            }
+        }
+        Some(out)
+    }
+}
+
+impl App {
+    pub fn now_tool(&self) -> Tool {
+        self.tool[self.workspace as usize]
+    }
+
+    fn size(&self) -> f32 {
+        self.doc.as_ref().map_or(1.0, |d| d.loaded.model.size)
+    }
+
+    /// How large the area of the tool is, in the world.
+    pub fn reach(&self) -> f32 {
+        let part = match self.workspace {
+            Workspace::Paint => self.settings.brush[0],
+            _ => self.settings.reach,
+        };
+        part * self.size()
+    }
+
+    /// Where the pointer is on what this tool works on.
+    pub fn under(&self, eye: &Eye, at: Pos2) -> Option<(Vec3, Vec3, u32)> {
+        let d = self.doc.as_ref()?;
+        let is_on_model = d.shaped.is_none()
+            || self.workspace == Workspace::Retopo
+                && (matches!(self.now_tool(), Tool::Guide | Tool::Density | Tool::Select)
+                    || self.show == crate::app::Show::Source);
+        let ray = eye.ray(at);
+        if is_on_model {
+            let s = &d.loaded.model.source;
+            return hit(&d.loaded.tree, |t| s.corners(t as usize), ray);
+        }
+        d.shaped.as_ref()?.hit(ray)
+    }
+
+    /// Finds what is under the pointer and what a press there would do. `flat`: a place on the map instead.
+    pub fn point_at(&mut self, ui: &Ui, eye: Option<&Eye>, at: Pos2, flat: Option<Vec2>) {
+        let tool = self.now_tool();
+        let place = match (eye, flat) {
+            (Some(eye), _) => self.under(eye, at),
+            (None, Some(uv)) => {
+                self.doc.as_ref().and_then(|d| d.shaped.as_ref()).filter(|s| !s.quick).and_then(|s| s.from_flat(uv))
+            }
+            _ => None,
+        };
+        let old = self.hover.edge;
+        self.hover.at = place.map(|p| (p.0, p.1));
+        self.hover.point = None;
+        let Some(shaped) = self.doc.as_ref().and_then(|d| d.shaped.as_ref()) else { return };
+        match (tool, place) {
+            (Tool::AddLoop | Tool::RemoveLoop | Tool::Seam, Some((p, _, t))) => {
+                let Some((edge, mut along)) = shaped.edge_near(t, p) else { return };
+                if ui.input(|i| i.modifiers.command) {
+                    along = (along * 10.0).round() / 10.0;
+                } else if (along - 0.5).abs() < 0.04 {
+                    along = 0.5;
+                }
+                let along = along.clamp(0.05, 0.95);
+                if old.is_some_and(|o| o.edge == edge && (tool != Tool::AddLoop || o.place == along)) {
+                    return;
+                }
+                let (lines, works) = match tool {
+                    Tool::AddLoop => {
+                        let lines = shaped.loop_there(edge, along);
+                        (lines.clone().unwrap_or_default(), lines.is_some())
+                    }
+                    Tool::RemoveLoop => match steps::line(&shaped.surface.mesh, &shaped.edges, edge) {
+                        Some(all) => (all.iter().map(|e| shaped.edge_line(*e, 3.0, tokens::DANGER)).collect(), true),
+                        None => (vec![shaped.edge_line(edge, 3.0, tokens::EDGE)], false),
+                    },
+                    _ => {
+                        let all = if self.settings.whole_seam {
+                            app_uv::line_or_as_far(&shaped.surface.mesh, &shaped.edges, edge)
+                        } else {
+                            vec![edge]
+                        };
+                        let is_seam = shaped.surface.unwrap.is_seam.get(edge as usize) == Some(&true);
+                        let color = if is_seam { tokens::DANGER } else { tokens::ACCENT };
+                        (all.iter().map(|e| shaped.edge_line(*e, 3.0, color)).collect(), true)
+                    }
+                };
+                self.hover.lines = lines;
+                self.hover.edge = Some(Edge { edge, place: along, works });
+            }
+            (Tool::Move, Some((p, ..))) => {
+                (self.hover.edge, self.hover.lines) = (None, Vec::new());
+                let near = steps::nearest_point(&shaped.surface.mesh, p);
+                self.hover.point = near.map(|i| shaped.surface.mesh.points[i as usize]);
+            }
+            _ => (self.hover.edge, self.hover.lines) = (None, Vec::new()),
+        }
+    }
+
+    /// He pressed on the model or on the map.
+    pub fn press(&mut self, ui: &Ui, eye: Option<&Eye>, at: Pos2, flat: Option<Vec2>) {
+        self.point_at(ui, eye, at, flat);
+        let place = self.hover.at.map(|p| p.0);
+        match self.now_tool() {
+            Tool::Select if self.workspace == Workspace::Retopo => self.select(eye, at),
+            Tool::Select => {}
+            Tool::Guide | Tool::Density | Tool::Relax => {
+                if let Some(p) = place {
+                    self.hold = Hold::Line(vec![p]);
+                    self.relax_live();
+                }
+            }
+            Tool::Move => {
+                if let Some(at) = self.hover.point {
+                    self.hold = Hold::Point { at, by: Vec3::ZERO };
+                }
+            }
+            Tool::AddLoop | Tool::RemoveLoop => self.press_loop(),
+            Tool::Seam => self.press_seam(),
+            Tool::Island => {
+                self.chosen.island = place;
+                if let (Some(at), Some(_)) = (place, flat) {
+                    self.hold = Hold::Island { at, by: Vec2::ZERO };
+                }
+            }
+            Tool::Brush | Tool::Eraser => self.press_brush(ui, eye, at),
+        }
+    }
+
+    fn select(&mut self, eye: Option<&Eye>, at: Pos2) {
+        let (Some(eye), Some(d)) = (eye, &self.doc) else { return };
+        let far_from = |line: &[Vec3]| {
+            let points: Vec<Pos2> = line.iter().filter_map(|p| eye.point(*p)).collect();
+            points
+                .windows(2)
+                .map(|p| egui::Rect::from_two_pos(p[0], p[1]).expand(1.0).distance_to_pos(at))
+                .fold(1e9, f32::min)
+        };
+        let step = d.store.get().retopo.steps.iter().rev().find(|s| match &*s.step {
+            Step::Guide { line, .. } => far_from(line) < 7.0,
+            Step::Density { path, .. } | Step::Relax { path, .. } => far_from(path) < 7.0,
+            _ => false,
+        });
+        if let Some(step) = step {
+            (self.chosen.step, self.chosen.part) = (Some(step.id), None);
+            return;
+        }
+        let part = self.under(eye, at).map(|p| d.loaded.model.source.part_of(p.2) as u32);
+        (self.chosen.step, self.chosen.part) = (None, part);
+    }
+
+    fn press_loop(&mut self) {
+        let is_add = self.now_tool() == Tool::AddLoop;
+        let Some(Edge { edge, place, works: true }) = self.hover.edge else { return };
+        let Some(shaped) = self.doc.as_ref().and_then(|d| d.shaped.as_ref()) else { return };
+        let [a, b] = shaped.ends(edge);
+        let (at, along) = ((a + b) / 2.0, (b - a).normalize_or_zero());
+        let step = if is_add { Step::AddLoop { at, along, place } } else { Step::RemoveLoop { at, along } };
+        self.add_step(if is_add { "done.add_loop" } else { "done.remove_loop" }, step);
+        self.hover = Hover::default();
+    }
+
+    pub fn add_step(&mut self, name: &'static str, step: Step) {
+        let mut id = None;
+        self.edit(name, |p| id = Some(p.add_step(step)));
+        (self.chosen.step, self.chosen.part) = (id, None);
+    }
+
+    fn press_seam(&mut self) {
+        let Some(Edge { edge, .. }) = self.hover.edge else { return };
+        let Some(shaped) = self.doc.as_ref().and_then(|d| d.shaped.as_ref()) else { return };
+        let is_seam = shaped.surface.unwrap.is_seam.get(edge as usize) == Some(&true);
+        let mark = app_uv::mark_of(&shaped.surface.mesh, &shaped.edges, edge, !is_seam, self.settings.whole_seam);
+        self.edit("done.seam", |p| {
+            p.uv.marks.retain(|m| m.at.distance(mark.at) > 1e-6);
+            p.uv.marks.push(mark);
+        });
+        self.hover = Hover::default();
+    }
+
+    // ---- held ----
+
+    /// He moves with something in his hand. `from` is where the pointer was.
+    pub fn pull(&mut self, ui: &Ui, eye: Option<&Eye>, from: Pos2, to: Pos2, flat: &dyn Fn(Pos2) -> Vec2) {
+        let size = self.size();
+        match std::mem::take(&mut self.hold) {
+            Hold::Line(mut line) => {
+                if let Some(eye) = eye {
+                    let least = size * 0.004;
+                    for p in between(from, to, 6.0) {
+                        if let Some((p, ..)) = self.under(eye, p)
+                            && line.last().is_none_or(|l| l.distance(p) > least)
+                        {
+                            line.push(p);
+                        }
+                    }
+                }
+                self.hold = Hold::Line(line);
+                self.relax_live();
+            }
+            Hold::Point { at, .. } => {
+                let by = eye.map_or(Vec3::ZERO, |eye| self.new_place(eye, to) - at);
+                self.hold = Hold::Point { at, by };
+                let step = Step::Move { at, by, radius: self.settings.move_reach * size };
+                self.drag_step(step);
+            }
+            Hold::Island { at, .. } => {
+                let start = ui.input(|i| i.pointer.press_origin()).unwrap_or(from);
+                let by = flat(to) - flat(start);
+                self.hold = Hold::Island { at, by: Vec2::new(by.x, -by.y) };
+            }
+            Hold::Paint { layer, mut stroke } => {
+                self.paint_along(eye, from, to, flat, &mut stroke, pressure(ui));
+                self.hold = Hold::Paint { layer, stroke };
+                self.last_painted = Some(to);
+            }
+            other => self.hold = other,
+        }
+    }
+
+    /// On the model where the pointer is, else straight across from where he looks.
+    fn new_place(&self, eye: &Eye, at: Pos2) -> Vec3 {
+        let ray = eye.ray(at);
+        let Some(d) = &self.doc else { return Vec3::ZERO };
+        let s = &d.loaded.model.source;
+        if let Some((p, ..)) = hit(&d.loaded.tree, |t| s.corners(t as usize), ray) {
+            return p;
+        }
+        let Hold::Point { at, .. } = &self.hold else {
+            let far = (self.camera.now.target - ray.0).dot(ray.1);
+            return ray.0 + ray.1 * far;
+        };
+        ray.0 + ray.1 * (*at - ray.0).dot(ray.1)
+    }
+
+    /// Shows a step while it is being made.
+    fn drag_step(&mut self, step: Step) {
+        let Some(d) = &mut self.doc else { return };
+        let before = d.store.before_drag().unwrap_or(d.store.get());
+        let (count, next) = (before.retopo.steps.len(), before.next_id);
+        d.store.drag(|p| {
+            p.retopo.steps.truncate(count);
+            p.next_id = next;
+            p.add_step(step);
+        });
+    }
+
+    fn relax_live(&mut self) {
+        if let (Hold::Line(line), Tool::Relax) = (&self.hold, self.now_tool()) {
+            let step = Step::Relax { path: line.clone(), radius: self.reach(), amount: self.settings.smooth };
+            self.drag_step(step);
+        }
+    }
+
+    /// He let go.
+    pub fn release(&mut self) {
+        let size = self.size();
+        match std::mem::take(&mut self.hold) {
+            Hold::Line(line) => match self.now_tool() {
+                Tool::Guide if line.len() > 1 => {
+                    self.add_step("done.guide", Step::Guide { line: simple(line, size * 0.0015), firm: false });
+                }
+                Tool::Density => {
+                    let step = Step::Density { path: line, radius: self.reach(), finer: self.settings.finer };
+                    self.add_step("done.density", step);
+                }
+                Tool::Relax => self.end_step("done.relax"),
+                _ => {}
+            },
+            Hold::Point { by, .. } if by != Vec3::ZERO => self.end_step("done.move"),
+            Hold::Island { at, by } if by != Vec2::ZERO => self.move_island(at, by),
+            Hold::Paint { layer, stroke } => {
+                let name = match (stroke.to, stroke.erase) {
+                    (StrokeTo::Mask, _) => "done.paint_mask",
+                    (_, true) => "done.erase",
+                    _ => "done.paint",
+                };
+                self.edit(name, |p| {
+                    if let Some(l) = p.layer_mut(layer) {
+                        l.strokes.push(Arc::new(stroke));
+                    }
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn end_step(&mut self, name: &'static str) {
+        if let Some(d) = &mut self.doc {
+            d.store.end_drag(name);
+            (self.chosen.step, self.chosen.part) = (d.store.get().retopo.steps.last().map(|s| s.id), None);
+        }
+    }
+
+    pub fn cancel(&mut self) {
+        if let Hold::Size { hard, start, .. } = self.hold {
+            self.set_size(hard, start);
+        }
+        self.hold = Hold::None;
+        if let Some(d) = &mut self.doc {
+            d.store.cancel_drag();
+        }
+    }
+
+    /// Changes where the island at `at` lies, on top of what was done to it before.
+    pub fn place_island(p: &mut app_project::Project, shaped: &Shaped, at: Vec3, change: impl FnOnce(&mut Place)) {
+        let of = |at: Vec3| shaped.surface.unwrap.island_at(&shaped.surface.mesh, at);
+        let own = of(at);
+        let found = p.uv.places.iter().position(|o| of(o.at) == own);
+        let i = found.unwrap_or_else(|| {
+            p.uv.places.push(Place { at, by: Vec2::ZERO, turn: 0.0, scale: 1.0 });
+            p.uv.places.len() - 1
+        });
+        change(&mut p.uv.places[i]);
+    }
+
+    fn move_island(&mut self, at: Vec3, by: Vec2) {
+        let Some(d) = &mut self.doc else { return };
+        let Some(shaped) = &d.shaped else { return };
+        d.store.edit("done.island", |p| Self::place_island(p, shaped, at, |o| o.by += by));
+    }
+
+    // ---- the brush ----
+
+    fn press_brush(&mut self, ui: &Ui, eye: Option<&Eye>, at: Pos2) {
+        if !self.engine.has_maps() || !self.is_shaped() {
+            return;
+        }
+        let Some(project) = self.project() else { return };
+        let Some((_, normal)) = self.hover.at else { return };
+        let layer = match self.chosen.layer.and_then(|id| project.layer(id)) {
+            Some(l) => l.clone(),
+            None => {
+                let mut id = None;
+                self.edit("done.add_layer", |p| id = p.add_layers(vec![Layer::paint()], None));
+                self.chosen.layer = id;
+                Layer { id: id.unwrap_or(0), ..Layer::paint() }
+            }
+        };
+        let erase = (self.now_tool() == Tool::Eraser) != ui.input(|i| i.modifiers.command);
+        if !layer.on {
+            self.say("eyeoff", label("note.hidden_layer").to_owned());
+            return;
+        }
+        let to = if layer.kind == LayerKind::Paint { StrokeTo::Content } else { StrokeTo::Mask };
+        if to == StrokeTo::Mask && !erase && !layer.has_painted_mask() {
+            self.say("mask", label("note.shows_all").to_owned());
+            return;
+        }
+        let [_, hardness, flow, grain] = self.settings.brush;
+        let side = eye.map_or(normal, |e| e.towards(self.hover.at.map_or(Vec3::ZERO, |p| p.0)));
+        let mut stroke = Stroke {
+            to,
+            erase,
+            color: self.settings.color,
+            radius: self.reach(),
+            hardness,
+            flow,
+            grain,
+            seed: (project.next_id as u32).wrapping_mul(7).wrapping_add(layer.strokes.len() as u32 * 13) % 997,
+            points: Vec::new(),
+            side,
+            mirror: self.mirror,
+        };
+        let start = self.last_painted.filter(|_| ui.input(|i| i.modifiers.shift)).unwrap_or(at);
+        let flat_view = self.flat_now;
+        let flat = move |p: Pos2| flat_view.map_or(Vec2::splat(-1.0), |f| f.uv(p));
+        self.paint_along(eye, start, at, &flat, &mut stroke, pressure(ui));
+        self.last_painted = Some(at);
+        self.hold = Hold::Paint { layer: layer.id, stroke };
+    }
+
+    fn paint_along(
+        &self,
+        eye: Option<&Eye>,
+        from: Pos2,
+        to: Pos2,
+        flat: &dyn Fn(Pos2) -> Vec2,
+        stroke: &mut Stroke,
+        press: f32,
+    ) {
+        let Some(shaped) = self.doc.as_ref().and_then(|d| d.shaped.as_ref()) else { return };
+        let least = stroke.radius * 0.08;
+        for p in between(from, to, 3.0) {
+            let place = match eye {
+                Some(eye) => shaped.hit(eye.ray(p)),
+                None => shaped.from_flat(flat(p)),
+            };
+            let Some((at, ..)) = place else { continue };
+            let is_far = stroke.points.last().is_none_or(|l| Vec3::new(l[0], l[1], l[2]).distance(at) > least);
+            if is_far {
+                stroke.points.push([at.x, at.y, at.z, press]);
+            }
+        }
+    }
+
+    pub fn start_sizing(&mut self, ui: &Ui, hard: bool) {
+        let Some(from) = ui.input(|i| i.pointer.latest_pos()) else { return };
+        if hard && self.workspace != Workspace::Paint || !self.now_tool().has_area() {
+            return;
+        }
+        let start = match (hard, self.workspace) {
+            (true, _) => self.settings.brush[1],
+            (_, Workspace::Paint) => self.settings.brush[0],
+            _ => self.settings.reach,
+        };
+        self.hold = Hold::Size { hard, start, from };
+    }
+
+    pub fn set_size(&mut self, hard: bool, to: f32) {
+        match (hard, self.workspace) {
+            (true, _) => self.settings.brush[1] = to.clamp(0.0, 1.0),
+            (_, Workspace::Paint) => self.settings.brush[0] = to.clamp(0.001, 0.5),
+            _ => self.settings.reach = to.clamp(0.005, 0.5),
+        }
+    }
+}
+
+/// How hard he presses a pen. A mouse always presses fully.
+fn pressure(ui: &Ui) -> f32 {
+    ui.input(|i| {
+        i.events.iter().rev().find_map(|e| match e {
+            egui::Event::Touch { force, .. } => *force,
+            _ => None,
+        })
+    })
+    .map_or(1.0, |f| f.clamp(0.05, 1.0))
+}
+
+/// Places from one to the other, no further apart than `step` points.
+fn between(from: Pos2, to: Pos2, step: f32) -> impl Iterator<Item = Pos2> {
+    let n = ((from.distance(to) / step).ceil() as usize).clamp(1, 160);
+    (1..=n).map(move |i| from.lerp(to, i as f32 / n as f32))
+}
+
+/// Without the points that say nothing.
+fn simple(line: Vec<Vec3>, near: f32) -> Vec<Vec3> {
+    let (Some(&a), Some(&b)) = (line.first(), line.last()) else { return line };
+    let far = |p: Vec3| steps::from_path(&[a, b], p);
+    let worst = (1..line.len().saturating_sub(1)).max_by(|i, j| far(line[*i]).total_cmp(&far(line[*j])));
+    match worst {
+        Some(i) if far(line[i]) > near => {
+            let mut out = simple(line[..=i].to_vec(), near);
+            out.pop();
+            out.extend(simple(line[i..].to_vec(), near));
+            out
+        }
+        _ => vec![a, b],
+    }
+}

@@ -1,0 +1,245 @@
+//! What is ready to use: whole looks, materials, wear, filters, and the library.
+
+use crate::app::App;
+use app_labels::{label, of};
+use app_project::{Layer, Preset, shelf};
+use app_ui_kit::tokens::{self, Type};
+use app_ui_kit::{segmented, text};
+use egui::{Align2, Color32, ColorImage, Rect, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, Ui, pos2, vec2};
+use std::collections::HashMap;
+use std::sync::mpsc::{Receiver, Sender};
+
+/// The pictures lie in one sheet, in the order of the list. Made by `cargo run --example thumbs`.
+const SHEET: &[u8] = include_bytes!("../assets/shelf.jpg");
+const NAMES: &str = include_str!("../assets/shelf.txt");
+const CELL: u32 = 176;
+const SAMPLES: [&[u8]; 2] = [include_bytes!("../assets/fuel_can.jpg"), include_bytes!("../assets/field_case.jpg")];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Tab {
+    #[default]
+    Looks,
+    Materials,
+    Wear,
+    Filters,
+    Pictures,
+}
+
+type Made = (String, Option<ColorImage>);
+
+/// The pictures on the cards.
+pub struct Pictures {
+    sheet: Option<TextureHandle>,
+    pub samples: [Option<TextureHandle>; 2],
+    own: HashMap<String, Option<TextureHandle>>,
+    from: Receiver<Made>,
+    to: Sender<Made>,
+    pub tab: Tab,
+    all: app_project::Shelf,
+}
+
+fn read(bytes: &[u8]) -> Option<ColorImage> {
+    let p = image::load_from_memory(bytes).ok()?.to_rgb8();
+    Some(ColorImage::from_rgb([p.width() as usize, p.height() as usize], &p))
+}
+
+impl Pictures {
+    pub fn new(ctx: &egui::Context) -> Self {
+        let mut options = egui::TextureOptions::LINEAR;
+        options.mipmap_mode = Some(egui::TextureFilter::Linear);
+        let load = |name: &str, bytes| read(bytes).map(|p| ctx.load_texture(name, p, options));
+        let (to, from) = std::sync::mpsc::channel();
+        Self {
+            sheet: load("shelf", SHEET),
+            samples: [load("can", SAMPLES[0]), load("case", SAMPLES[1])],
+            own: HashMap::new(),
+            from,
+            to,
+            tab: Tab::default(),
+            all: shelf(),
+        }
+    }
+
+    /// A picture from the library, made small on a thread of its own. None until it is there.
+    fn from_file(
+        &mut self,
+        ctx: &egui::Context,
+        file: Option<std::path::PathBuf>,
+        name: &str,
+    ) -> Option<TextureHandle> {
+        while let Ok((name, picture)) = self.from.try_recv() {
+            let t = picture.map(|p| ctx.load_texture(&name, p, egui::TextureOptions::LINEAR));
+            self.own.insert(name, t);
+        }
+        if let Some(t) = self.own.get(name) {
+            return t.clone();
+        }
+        self.own.insert(name.to_owned(), None);
+        let (to, name, ctx) = (self.to.clone(), name.to_owned(), ctx.clone());
+        std::thread::spawn(move || {
+            let small = file.and_then(|f| image::open(f).ok()).map(|p| p.thumbnail_exact(CELL, CELL).to_rgb8());
+            let small = small.map(|p| ColorImage::from_rgb([CELL as usize; 2], &p));
+            if to.send((name, small)).is_ok() {
+                ctx.request_repaint();
+            }
+        });
+        None
+    }
+
+    fn on_sheet(&self, code: &str) -> Option<(egui::TextureId, Rect)> {
+        let i = NAMES.lines().position(|l| l == code)?;
+        let t = self.sheet.as_ref()?;
+        let [w, h] = t.resolution();
+        let cell = vec2(CELL as f32 / w as f32, CELL as f32 / h as f32);
+        let across = w / CELL as usize;
+        let at = pos2((i % across) as f32 * cell.x, (i / across) as f32 * cell.y);
+        Some((t.id(), Rect::from_min_size(at, cell)))
+    }
+}
+
+/// What is on a card.
+struct Card {
+    name: String,
+    picture: Option<(egui::TextureId, Rect)>,
+    does: Does,
+}
+
+enum Does {
+    /// Every layer, in place of those that are there.
+    Look(Vec<Layer>),
+    Layers(Vec<Layer>),
+    Filters(Vec<app_project::Filter>),
+}
+
+impl App {
+    pub fn shelf(&mut self, ui: &mut Ui) {
+        let whole = ui.max_rect();
+        let bar = Rect::from_min_size(whole.min + vec2(8.0, 5.0), vec2(whole.width() - 16.0, tokens::CONTROL_SMALL));
+        let mut all = vec![
+            (Tab::Looks, label("shelf.looks")),
+            (Tab::Materials, label("shelf.materials")),
+            (Tab::Wear, label("shelf.wear")),
+            (Tab::Filters, label("shelf.filters")),
+        ];
+        if !self.engine.library.materials.is_empty() {
+            all.push((Tab::Pictures, label("shelf.pictures")));
+        }
+        let mut own = ui.new_child(egui::UiBuilder::new().max_rect(bar));
+        if let Some(tab) = segmented(&mut own, &all, self.shelf.tab) {
+            self.shelf.tab = tab;
+        }
+        let rest = Rect::from_min_max(pos2(whole.min.x, bar.max.y + 6.0), whole.max);
+        let mut own = ui.new_child(egui::UiBuilder::new().max_rect(rest));
+        let mut chosen = None;
+        let cards = self.cards(ui.ctx());
+        ScrollArea::vertical().id_salt(("shelf", self.shelf.tab as u8)).auto_shrink([false, false]).show(
+            &mut own,
+            |ui| {
+                let [w, h] = tokens::CARD;
+                let across = (((rest.width() - 12.0) / (w + 6.0)) as usize).max(1);
+                for row in cards.chunks(across) {
+                    let (place, _) = ui.allocate_exact_size(vec2(rest.width(), h + 6.0), Sense::hover());
+                    if !ui.is_rect_visible(place) {
+                        continue;
+                    }
+                    for (i, card) in row.iter().enumerate() {
+                        let rect = Rect::from_min_size(place.min + vec2(8.0 + i as f32 * (w + 6.0), 0.0), vec2(w, h));
+                        if draw(ui, rect, card) {
+                            chosen = Some(match &card.does {
+                                Does::Look(l) => Does::Look(l.clone()),
+                                Does::Layers(l) => Does::Layers(l.clone()),
+                                Does::Filters(f) => Does::Filters(f.clone()),
+                            });
+                        }
+                    }
+                }
+            },
+        );
+        match chosen {
+            Some(Does::Look(layers)) => {
+                self.chosen.layer = None;
+                let mut id = None;
+                self.edit("done.preset", |p| {
+                    p.layers.clear();
+                    id = p.add_layers(layers, None);
+                });
+                self.chosen.layer = id;
+                self.chosen.open = [None; 3];
+            }
+            Some(Does::Layers(layers)) => self.add_layers("done.preset", layers),
+            Some(Does::Filters(filters)) => {
+                if !self.add_filters(filters.clone()) {
+                    let layers =
+                        filters.into_iter().map(|f| Layer { filters: vec![f.clone()], ..Layer::adjust(f.kind) });
+                    self.add_layers("done.filter", layers.collect());
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn cards(&mut self, ctx: &egui::Context) -> Vec<Card> {
+        let tab = self.shelf.tab;
+        let own: &[Preset] = match tab {
+            Tab::Looks => &self.shelf.all.looks,
+            Tab::Materials => &self.shelf.all.materials,
+            Tab::Wear => &self.shelf.all.wear,
+            Tab::Filters => &self.shelf.all.filters,
+            Tab::Pictures => &[],
+        };
+        let does = |layers: &[Layer]| match tab {
+            Tab::Looks => Does::Look(layers.to_vec()),
+            Tab::Filters => Does::Filters(layers.iter().flat_map(|l| l.filters.clone()).collect()),
+            _ => Does::Layers(layers.to_vec()),
+        };
+        let mut out: Vec<Card> = own
+            .iter()
+            .map(|p| Card { name: of("preset", &p.code), picture: self.shelf.on_sheet(&p.code), does: does(&p.layers) })
+            .collect();
+        let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        if tab == Tab::Pictures {
+            for e in self.engine.library.materials.clone() {
+                let file = self.engine.library.file(&e.path).map(|p| p.join("color.jpg"));
+                let picture = self.shelf.from_file(ctx, file, &e.path).map(|t| (t.id(), whole));
+                let layer = Layer {
+                    name: e.name.clone(),
+                    is_named: true,
+                    color: [1.0; 3],
+                    picture: Some(e.path.clone()),
+                    channels: [true; 4],
+                    ..Layer::default()
+                };
+                out.push(Card { name: e.name, picture, does: Does::Layers(vec![layer]) });
+            }
+            return out;
+        }
+        let folder = match tab {
+            Tab::Looks => "smart",
+            Tab::Materials => "materials",
+            Tab::Wear => "masks",
+            _ => "filters",
+        };
+        for (_, e, preset) in self.engine.library.recipes.clone().iter().filter(|(kind, ..)| kind == folder) {
+            let file = self.engine.library.file(&e.path).map(|p| p.with_extension("jpg"));
+            let picture = self.shelf.from_file(ctx, file, &e.path).map(|t| (t.id(), whole));
+            out.push(Card { name: e.name.clone(), picture, does: does(&preset.layers) });
+        }
+        out
+    }
+}
+
+fn draw(ui: &Ui, rect: Rect, card: &Card) -> bool {
+    let r = ui.interact(rect, ui.scope_id().with((&card.name, rect.min.x as i32)), Sense::click());
+    let picture = Rect::from_min_size(rect.min, vec2(rect.width(), rect.width()));
+    ui.painter().rect_filled(picture, tokens::RADIUS, tokens::SURFACE_SUNK);
+    if let Some((id, uv)) = card.picture {
+        let shape = egui::epaint::RectShape::filled(picture, tokens::RADIUS, Color32::WHITE).with_texture(id, uv);
+        ui.painter().add(shape);
+    }
+    let edge = if r.hovered() { tokens::ACCENT } else { tokens::LINE };
+    ui.painter().rect_stroke(picture, tokens::RADIUS, Stroke::new(1.0, edge), StrokeKind::Inside);
+    let ink = if r.hovered() { tokens::TEXT } else { tokens::TEXT_MUTED };
+    let at = pos2(rect.center().x, picture.max.y + 11.0);
+    text(ui.painter(), at, Align2::CENTER_CENTER, &card.name, Type::Small, ink, rect.width());
+    r.clicked()
+}

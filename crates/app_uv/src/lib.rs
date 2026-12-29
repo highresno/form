@@ -9,7 +9,7 @@ use app_mesh::{Edges, NONE, QuadMesh};
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-pub use seams::charts_of;
+pub use seams::{charts_of, line_or_as_far};
 
 /// An edge he has cut or joined. It says where it is on the model, so it still fits on new quads.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

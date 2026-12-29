@@ -69,7 +69,7 @@ pub fn cut_up(mesh: &QuadMesh, edges: &Edges, settings: &Settings) -> Cut {
         let laid: Vec<(Vec<u32>, HashSet<u32>, Option<Laid>)> = todo
             .into_par_iter()
             .map(|faces| {
-                let cuts = open_up(mesh, edges, &faces, &is_seam);
+                let cuts = open_up(edges, &faces, &is_seam);
                 let lay = |c: &HashSet<u32>| lay_flat(mesh, edges, &faces, |e| is_seam[e as usize] || c.contains(&e));
                 if let Some(c) = join_rims(mesh, edges, &faces, &is_seam) {
                     let l = lay(&c);
@@ -225,12 +225,32 @@ fn join_crumbs(mesh: &QuadMesh, edges: &Edges, is_seam: &mut [bool], held: &Hash
     }
 }
 
-fn line_or_as_far(mesh: &QuadMesh, edges: &Edges, e: u32) -> Vec<u32> {
-    line(mesh, edges, e).unwrap_or_else(|| vec![e])
+/// The line of edges through this one, or as far as it goes before a point that is not regular.
+pub fn line_or_as_far(mesh: &QuadMesh, edges: &Edges, e: u32) -> Vec<u32> {
+    if let Some(all) = line(mesh, edges, e) {
+        return all;
+    }
+    let mut around: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (i, ends) in edges.ends.iter().enumerate() {
+        ends.iter().for_each(|&p| around.entry(p).or_default().push(i as u32));
+    }
+    let mut out = vec![e];
+    for end in 0..2 {
+        let (mut edge, mut point) = (e, edges.ends[e as usize][end]);
+        while let Some(near) = around.get(&point).filter(|n| n.len() == 4) {
+            let own = edges.faces[edge as usize];
+            let next = near.iter().find(|&&n| n != edge && !edges.faces[n as usize].iter().any(|f| own.contains(f)));
+            let Some(&next) = next.filter(|n| !out.contains(n)) else { break };
+            out.push(next);
+            let [a, b] = edges.ends[next as usize];
+            (edge, point) = (next, if a == point { b } else { a });
+        }
+    }
+    out
 }
 
 /// Cuts that let a piece lie flat when it is a tube, a ball or has holes. None when there is nothing to do it with.
-fn open_up(mesh: &QuadMesh, edges: &Edges, faces: &[u32], is_seam: &[bool]) -> Option<HashSet<u32>> {
+fn open_up(edges: &Edges, faces: &[u32], is_seam: &[bool]) -> Option<HashSet<u32>> {
     let inside: HashSet<u32> = faces.iter().copied().collect();
     // A tree through all faces; every edge it does not cross is a cut, until the loose ends are taken away.
     let mut cut: HashSet<u32> = faces

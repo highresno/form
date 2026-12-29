@@ -1,0 +1,669 @@
+//! The window: what is open, what is chosen, and the order things happen in.
+
+use crate::camera::Moving;
+use crate::picture::Picture;
+use crate::settings::Settings;
+use crate::tools::{Hold, Hover, Tool};
+use crate::work::{self, Loaded, News, Post, Shaped, Shaper, Want};
+use app_engine::{Around, Channel, Engine, Gpu, Library, Line};
+use app_labels::label;
+use app_project::{Project, Store};
+use app_ui_kit::tokens::{self, Type};
+use app_ui_kit::{Did, area, button, plate, text};
+use egui::{Align2, Rect, Ui, pos2, vec2};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::Receiver;
+use std::time::Duration;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Workspace {
+    Retopo,
+    Uv,
+    Bake,
+    Paint,
+}
+
+impl Workspace {
+    pub const ALL: [Self; 4] = [Self::Retopo, Self::Uv, Self::Bake, Self::Paint];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Retopo => "workspace.retopo",
+            Self::Uv => "workspace.uv",
+            Self::Bake => "workspace.bake",
+            Self::Paint => "workspace.paint",
+        }
+    }
+}
+
+/// What the retopo view shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Show {
+    Source,
+    Both,
+    Quads,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Split {
+    Space,
+    Both,
+    Flat,
+}
+
+/// What is open.
+pub struct Doc {
+    pub store: Store,
+    pub loaded: Arc<Loaded>,
+    pub path: Option<PathBuf>,
+    pub shaped: Option<Box<Shaped>>,
+    /// What was last asked for.
+    asked: Option<(Arc<Project>, bool)>,
+    /// Counts new surfaces.
+    pub surface_number: u64,
+    /// The settings the maps were baked with, or are being baked with.
+    baked: Option<app_project::Bake>,
+}
+
+pub struct Toast {
+    pub icon: &'static str,
+    pub words: String,
+    pub is_error: bool,
+    pub until: f64,
+}
+
+/// What is chosen in the lists.
+#[derive(Default)]
+pub struct Chosen {
+    pub step: Option<u64>,
+    pub part: Option<u32>,
+    pub layer: Option<u64>,
+    /// A place on the island.
+    pub island: Option<glam::Vec3>,
+    /// The mask and the filter that show their values: mask, filter on the layer, filter on the mask.
+    pub open: [Option<usize>; 3],
+    pub renaming: Option<(u64, String)>,
+}
+
+pub struct App {
+    pub engine: Engine,
+    pub render: eframe::egui_wgpu::RenderState,
+    news: Receiver<News>,
+    pub post: Post,
+    shaper: Shaper,
+    pub settings: Settings,
+    pub doc: Option<Doc>,
+    pub workspace: Workspace,
+    pub tool: [Tool; 4],
+    pub chosen: Chosen,
+    pub show: Show,
+    pub show_parts: bool,
+    pub split: [Split; 4],
+    pub checker: bool,
+    pub wire: bool,
+    /// What is seen when painting, None is the finished material.
+    pub channel: Option<Channel>,
+    pub map: Channel,
+    pub camera: Moving,
+    /// The middle of the flat view, and how many points one whole map is wide.
+    pub flat: Option<(egui::Vec2, f32)>,
+    /// Set while the flat view has its turn.
+    pub flat_now: Option<crate::view::FlatEye>,
+    /// Which of the two pictures what he holds, or points at, belongs to.
+    pub hold_flat: bool,
+    pub hover_flat: bool,
+    pub pictures: [Picture; 2],
+    pub hold: Hold,
+    pub hover: Hover,
+    pub mirror: [bool; 3],
+    pub last_painted: Option<egui::Pos2>,
+    pub shelf: crate::shelf::Pictures,
+    pub thumbs: crate::picture::Thumbs,
+    pub toast: Option<Toast>,
+    /// How far the quads have come, 0 to 1, when they are being laid.
+    pub laying: Option<f32>,
+    pub baking: Option<f32>,
+    pub busy: Option<&'static str>,
+    /// Waits for an answer about changes that are not saved.
+    leaving: Option<Leaving>,
+    pub is_leaving: bool,
+    painted_changes: (u64, u64, Option<u64>, bool),
+    pub lines: [Lines; 2],
+    pub line_keys: u64,
+    /// Counts finished bakes.
+    pub bakes: u64,
+}
+
+/// The lines that stay from picture to picture.
+#[derive(Default)]
+pub struct Lines {
+    pub key: u64,
+    pub made_for: Option<(u64, u64, u64)>,
+    pub all: Vec<Line>,
+}
+
+#[derive(Clone)]
+enum Leaving {
+    Quit,
+    Start,
+    Open(PathBuf),
+    Sample(String),
+    Pick(Want),
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let render = cc.wgpu_render_state.clone().ok_or_else(crate::no_card)?;
+        let mut engine = Engine::new(Gpu { device: render.device.clone(), queue: render.queue.clone() });
+        let (to, news) = std::sync::mpsc::channel();
+        let post = Post { to, ctx: cc.egui_ctx.clone() };
+        if let Some(root) = library_folder() {
+            engine.library = Library::open(&root);
+        }
+        let settings = Settings::read();
+        let mut app = Self {
+            shaper: Shaper::new(post.clone()),
+            engine,
+            render,
+            news,
+            post,
+            doc: None,
+            workspace: Workspace::Retopo,
+            tool: [Tool::Select, Tool::Seam, Tool::Select, Tool::Brush],
+            chosen: Chosen::default(),
+            show: Show::Quads,
+            show_parts: false,
+            split: [Split::Space, Split::Both, Split::Space, Split::Space],
+            checker: true,
+            wire: false,
+            channel: None,
+            map: Channel::BakedNormal,
+            camera: Moving::default(),
+            flat: None,
+            flat_now: None,
+            hold_flat: false,
+            hover_flat: false,
+            pictures: Default::default(),
+            hold: Hold::None,
+            hover: Hover::default(),
+            mirror: [false; 3],
+            last_painted: None,
+            shelf: crate::shelf::Pictures::new(&cc.egui_ctx),
+            thumbs: Default::default(),
+            toast: None,
+            laying: None,
+            baking: None,
+            busy: None,
+            leaving: None,
+            is_leaving: false,
+            painted_changes: (0, 0, None, false),
+            lines: Default::default(),
+            line_keys: 0,
+            bakes: 0,
+            settings,
+        };
+        app.set_light();
+        if let Some(path) = std::env::args_os().nth(1) {
+            let path = PathBuf::from(path);
+            let name = path.to_string_lossy().into_owned();
+            if app_mesh::SAMPLES.contains(&name.as_str()) { app.open_sample(&name) } else { app.open(path) }
+        }
+        Ok(app)
+    }
+
+    pub fn set_light(&mut self) {
+        let around = match self.settings.light.as_str() {
+            "studio" => Around::Studio,
+            "overcast" => Around::Overcast,
+            "sunset" => Around::Sunset,
+            "night" => Around::Night,
+            path => Around::Library(path.to_owned()),
+        };
+        self.engine.set_around(&around);
+        self.pictures.iter_mut().for_each(Picture::forget);
+    }
+
+    pub fn project(&self) -> Option<Arc<Project>> {
+        self.doc.as_ref().map(|d| d.store.get().clone())
+    }
+
+    pub fn edit(&mut self, name: &'static str, change: impl FnOnce(&mut Project)) {
+        if let Some(d) = &mut self.doc {
+            d.store.edit(name, change);
+        }
+    }
+
+    /// What he did with a value becomes a change, or part of one.
+    pub fn apply(&mut self, did: Did, name: &'static str, change: impl FnOnce(&mut Project)) {
+        let Some(d) = &mut self.doc else { return };
+        match did {
+            Did::Nothing => {}
+            Did::Drag => d.store.drag(change),
+            Did::Done => {
+                d.store.drag(change);
+                d.store.end_drag(name);
+            }
+            Did::Cancel => d.store.cancel_drag(),
+        }
+    }
+
+    pub fn undo(&mut self, back: bool) {
+        let Some(d) = &mut self.doc else { return };
+        self.hold = Hold::None;
+        let name = if back { d.store.undo() } else { d.store.redo() };
+        if let Some(name) = name {
+            let words = label(if back { "note.undone" } else { "note.redone" });
+            self.say(if back { "undo" } else { "redo" }, format!("{words}: {}", label(name)));
+        }
+    }
+
+    pub fn say(&mut self, icon: &'static str, words: String) {
+        let until = self.post.ctx.input(|i| i.time) + 1.8;
+        self.toast = Some(Toast { icon, words, is_error: false, until });
+    }
+
+    pub fn say_wrong(&mut self, words: String) {
+        let until = self.post.ctx.input(|i| i.time) + 6.0;
+        self.toast = Some(Toast { icon: "warn", words, is_error: true, until });
+    }
+
+    pub fn go_to(&mut self, workspace: Workspace) {
+        self.hold = Hold::None;
+        self.hover = Hover::default();
+        self.workspace = workspace;
+    }
+
+    // ---- files ----
+
+    fn is_safe(&self) -> bool {
+        self.doc.as_ref().is_none_or(|d| d.store.is_saved() || d.store.changes < 3)
+    }
+
+    fn leave(&mut self, to: Leaving) {
+        if self.is_safe() { self.go(to) } else { self.leaving = Some(to) }
+    }
+
+    fn go(&mut self, to: Leaving) {
+        match to {
+            Leaving::Quit => {
+                self.is_leaving = true;
+                self.post.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Leaving::Start => self.doc = None,
+            Leaving::Open(path) => {
+                self.busy = Some("note.opening");
+                self.post.away(move |post| work::open(post, path));
+            }
+            Leaving::Sample(code) => {
+                self.busy = Some("note.opening");
+                self.post.away(move |post| work::sample(post, &code));
+            }
+            Leaving::Pick(want) => self.pick(want),
+        }
+    }
+
+    pub fn open(&mut self, path: PathBuf) {
+        self.leave(Leaving::Open(path));
+    }
+
+    pub fn open_sample(&mut self, code: &str) {
+        self.leave(Leaving::Sample(code.to_owned()));
+    }
+
+    pub fn ask_open(&mut self, want: Want) {
+        self.leave(Leaving::Pick(want));
+    }
+
+    pub fn pick(&mut self, want: Want) {
+        let name = self.project().map(|p| p.name.clone()).unwrap_or_default();
+        self.post.away(move |post| {
+            let dialog = rfd::FileDialog::new();
+            let models = ["glb", "gltf", "obj", "stl"];
+            let path = match want {
+                Want::Model => dialog.add_filter("GLB, OBJ, STL", &models).pick_file(),
+                Want::Project => dialog.add_filter(label("app.name"), &["form"]).pick_file(),
+                Want::SaveAs => {
+                    dialog.add_filter(label("app.name"), &["form"]).set_file_name(format!("{name}.form")).save_file()
+                }
+                Want::ExportTo => dialog.pick_folder(),
+            };
+            post.send(path.map_or(News::NotPicked, |p| News::Picked(want, p)));
+        });
+    }
+
+    pub fn save(&mut self, as_new: bool) {
+        let Some(d) = &self.doc else { return };
+        match (&d.path, as_new) {
+            (Some(path), false) => self.save_to(path.clone()),
+            _ => self.pick(Want::SaveAs),
+        }
+    }
+
+    fn save_to(&mut self, path: PathBuf) {
+        let Some(d) = &self.doc else { return };
+        let (project, loaded) = (d.store.get().clone(), d.loaded.clone());
+        self.post.away(move |post| {
+            post.send(match app_project::save(&path, &project, &loaded.model) {
+                Ok(()) => News::Saved { project, path },
+                Err(e) => News::Failed(format!("error.{}", e.code())),
+            });
+        });
+    }
+
+    fn hear(&mut self, news: News) {
+        match news {
+            News::Opened { project, loaded, path } => {
+                self.busy = None;
+                if let Some(path) = &path {
+                    self.settings.used(path);
+                    self.settings.write();
+                }
+                self.engine.set_model(&loaded.model, &loaded.tree);
+                self.camera.now.around = 32.0;
+                self.camera.now.up = 22.0;
+                self.camera.now.ortho = false;
+                self.camera.frame(loaded.model.source.bounds());
+                self.camera.now = self.camera.end();
+                self.chosen = Chosen { layer: project.layers.last().map(|l| l.id), ..Chosen::default() };
+                self.workspace = Workspace::Retopo;
+                self.doc = Some(Doc {
+                    store: Store::new(*project),
+                    loaded,
+                    path,
+                    shaped: None,
+                    asked: None,
+                    surface_number: 0,
+                    baked: None,
+                });
+                self.flat = None;
+                self.pictures.iter_mut().for_each(Picture::forget);
+            }
+            News::Saved { project, path } => {
+                if let Some(d) = &mut self.doc {
+                    d.store.mark_saved(&project);
+                    d.path = Some(path.clone());
+                }
+                self.settings.used(&path);
+                self.settings.write();
+                self.say("save", label("note.saved").to_owned());
+                if let Some(to) = self.leaving.take() {
+                    self.go(to);
+                }
+            }
+            News::Shaped(shaped) => {
+                let Some(d) = &mut self.doc else { return };
+                if !Arc::ptr_eq(&shaped.loaded, &d.loaded) {
+                    return;
+                }
+                self.engine.set_surface(&shaped.surface);
+                d.shaped = Some(shaped);
+                d.surface_number += 1;
+                d.baked = None;
+                self.baking = None;
+                self.laying = None;
+                self.hover = Hover::default();
+            }
+            News::Laid(done, of) => self.laying = Some(done as f32 / of.max(1) as f32),
+            News::Exported(folder) => {
+                self.busy = None;
+                self.say("check", format!("{}: {}", label("export.done"), folder.display()));
+            }
+            News::Failed(code) => {
+                self.busy = None;
+                self.leaving = None;
+                self.say_wrong(label(&code).to_owned());
+            }
+            News::NotPicked => self.leaving = None,
+            News::Picked(want, path) => match want {
+                Want::Model | Want::Project => self.go(Leaving::Open(path)),
+                Want::SaveAs => {
+                    let path = if work::is_project(&path) { path } else { path.with_extension("form") };
+                    self.save_to(path);
+                }
+                Want::ExportTo => self.export(path),
+            },
+        }
+    }
+
+    // ---- what is up to date ----
+
+    /// Whether the quads and the flat map are those the project asks for.
+    pub fn is_shaped(&self) -> bool {
+        self.doc.as_ref().is_some_and(|d| {
+            let now = d.store.get();
+            d.shaped.as_ref().is_some_and(|s| !s.quick && s.project.retopo == now.retopo && s.project.uv == now.uv)
+        })
+    }
+
+    pub fn is_baked(&self) -> bool {
+        self.is_shaped()
+            && self.engine.has_maps()
+            && self.baking.is_none()
+            && self.doc.as_ref().is_some_and(|d| d.baked.as_ref() == Some(&d.store.get().bake))
+    }
+
+    fn keep_up(&mut self) {
+        let is_moving_island = matches!(self.hold, Hold::Island { .. });
+        let Some(d) = &mut self.doc else { return };
+        let now = d.store.get().clone();
+        let quick = d.store.is_dragging() && self.workspace == Workspace::Retopo;
+        let is_asked = d.asked.as_ref().is_some_and(|(p, q)| *q == quick && p.retopo == now.retopo && p.uv == now.uv)
+            // What is there already needs no quick look.
+            || quick && d.asked.as_ref().is_some_and(|(p, _)| p.retopo == now.retopo && p.uv == now.uv);
+        if !is_asked && !is_moving_island {
+            d.asked = Some((now.clone(), quick));
+            self.shaper.ask(d.loaded.clone(), now.clone(), quick);
+        }
+        let wants_maps = matches!(self.workspace, Workspace::Bake | Workspace::Paint);
+        let is_shaped = self.is_shaped();
+        let Some(d) = &mut self.doc else { return };
+        if wants_maps && is_shaped && !d.store.is_dragging() && d.baked.as_ref() != Some(&now.bake) {
+            d.baked = Some(now.bake.clone());
+            self.engine.start_baking(&now.bake);
+            self.baking = Some(0.0);
+        }
+        if self.baking.is_some() {
+            match self.engine.bake_more(Duration::from_millis(12)) {
+                Some(done) if done < 1.0 => self.baking = Some(done),
+                _ => {
+                    self.baking = None;
+                    self.bakes += 1;
+                }
+            }
+            self.post.ctx.request_repaint();
+        }
+        self.bring_layers();
+    }
+
+    pub fn bake_again(&mut self) {
+        if let Some(d) = &mut self.doc {
+            d.baked = None;
+        }
+    }
+
+    pub fn go_start(&mut self) {
+        self.leave(Leaving::Start);
+    }
+
+    fn bring_layers(&mut self) {
+        let Some(d) = &self.doc else { return };
+        if !self.engine.has_maps() || !matches!(self.workspace, Workspace::Paint | Workspace::Bake) {
+            return;
+        }
+        let solo = if self.channel == Some(Channel::Mask) { self.chosen.layer } else { None };
+        let live = match &self.hold {
+            Hold::Paint { layer, stroke } => Some((*layer, stroke)),
+            _ => None,
+        };
+        let state = (d.store.changes, self.engine.made(), solo, live.is_some());
+        if live.is_none() && state == self.painted_changes {
+            return;
+        }
+        let project = d.store.get().clone();
+        let is_more = self.engine.update(&project, live, solo);
+        self.painted_changes = (state.0, self.engine.made(), state.2, state.3);
+        if is_more {
+            self.painted_changes.0 = 0;
+            self.post.ctx.request_repaint();
+        }
+    }
+
+    // ---- the window ----
+
+    fn note(&mut self, ui: &Ui, view: Rect) {
+        let now = ui.input(|i| i.time);
+        let at = pos2(view.center().x, view.max.y - 16.0);
+        if let Some(toast) = &self.toast {
+            if now < toast.until {
+                let ink = if toast.is_error { tokens::DANGER } else { tokens::TEXT };
+                plate(ui, at, Align2::CENTER_BOTTOM, Some(toast.icon), &toast.words, ink);
+                ui.request_repaint_after(Duration::from_secs_f64((toast.until - now).max(0.02)));
+                return;
+            }
+            self.toast = None;
+        }
+        let words = self.busy.map(|b| (label(b).to_owned(), None));
+        let laying = self.laying.map(|p| (label("note.working").to_owned(), Some(p)));
+        let baking = self.baking.map(|p| (label("bake.working").to_owned(), Some(p)));
+        if let Some((words, part)) = words.or(laying).or(baking) {
+            let words = part.map_or(words.clone(), |p| format!("{words} {:.0} %", p * 100.0));
+            let rect = plate(ui, at, Align2::CENTER_BOTTOM, None, &words, tokens::TEXT_MUTED);
+            let painter =
+                ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("plate")));
+            let line =
+                Rect::from_min_max(pos2(rect.min.x + 6.0, rect.max.y - 4.0), pos2(rect.max.x - 6.0, rect.max.y - 2.0));
+            painter.rect_filled(line, 1.0, tokens::LINE);
+            if let Some(p) = part {
+                let done = Rect::from_min_size(line.min, vec2(line.width() * p, line.height()));
+                painter.rect_filled(done, 1.0, tokens::ACCENT);
+            }
+            ui.request_repaint_after(Duration::from_millis(50));
+        }
+    }
+
+    fn ask_about_changes(&mut self, ui: &Ui) {
+        if self.leaving.is_none() {
+            return;
+        }
+        let frame = egui::Frame::new()
+            .fill(tokens::FLOATING)
+            .corner_radius(tokens::RADIUS_FLOATING)
+            .stroke(egui::Stroke::new(1.0, tokens::EDGE))
+            .inner_margin(16.0);
+        let mut answer = None;
+        let shown = egui::Modal::new(egui::Id::unique("leaving")).frame(frame).backdrop_color(tokens::SCRIM).show(
+            ui.ctx(),
+            |ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(330.0, 34.0), egui::Sense::hover());
+                text(
+                    ui.painter(),
+                    rect.left_top(),
+                    Align2::LEFT_TOP,
+                    label("note.unsaved"),
+                    Type::Large,
+                    tokens::TEXT,
+                    330.0,
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = tokens::SPACE_2;
+                    for code in ["action.save", "action.discard", "action.cancel"] {
+                        if button(ui, None, label(code), true).clicked() {
+                            answer = Some(code);
+                        }
+                    }
+                });
+            },
+        );
+        if shown.should_close() {
+            answer = Some("action.cancel");
+        }
+        match answer {
+            Some("action.save") => self.save(false),
+            Some("action.discard") => {
+                if let Some(to) = self.leaving.take() {
+                    self.go(to);
+                }
+            }
+            Some(_) => self.leaving = None,
+            None => {}
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        while let Ok(news) = self.news.try_recv() {
+            self.hear(news);
+        }
+        if ui.input(|i| i.viewport().close_requested()) && !self.is_leaving && !self.is_safe() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.leaving = Some(Leaving::Quit);
+        }
+        if let Some(path) = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned())) {
+            self.open(path);
+        }
+        self.keys(ui);
+        self.keep_up();
+        if self.camera.step(ui.input(|i| i.stable_dt).min(0.05)) {
+            ui.request_repaint();
+        }
+        let whole = ui.max_rect();
+        ui.painter().rect_filled(whole, 0.0, tokens::BG);
+        let gap = tokens::AREA_GAP;
+        let top = Rect::from_min_size(whole.min, vec2(whole.width(), tokens::TOP_BAR));
+        let rest = Rect::from_min_max(pos2(whole.min.x + gap, top.max.y), whole.max - vec2(gap, gap));
+        self.top_bar(ui, top);
+        if self.doc.is_none() {
+            self.start(ui, rest);
+            self.note(ui, rest);
+            self.ask_about_changes(ui);
+            return;
+        }
+        let side = Rect::from_min_max(pos2(rest.max.x - tokens::SIDE_WIDTH, rest.min.y), rest.max);
+        let list = Rect::from_min_max(
+            pos2(side.min.x - gap - tokens::LIST_WIDTH, rest.min.y),
+            pos2(side.min.x - gap, rest.max.y),
+        );
+        let mut view = Rect::from_min_max(rest.min, pos2(list.min.x - gap, rest.max.y));
+        if self.workspace == Workspace::Paint {
+            let shelf = Rect::from_min_max(pos2(view.min.x, view.max.y - tokens::SHELF), view.max);
+            view.max.y = shelf.min.y - gap;
+            area(ui, shelf);
+            self.shelf(&mut inside(ui, shelf, "shelf"));
+        }
+        area(ui, list);
+        area(ui, side);
+        let (mut list, mut side) = (inside(ui, list, "list"), inside(ui, side, "side"));
+        match self.workspace {
+            Workspace::Retopo => self.retopo_panels(&mut list, &mut side),
+            Workspace::Uv => self.uv_panels(&mut list, &mut side),
+            Workspace::Bake => self.bake_panels(&mut list, &mut side),
+            Workspace::Paint => self.paint_panels(&mut list, &mut side),
+        }
+        area(ui, view);
+        self.view(&mut inside(ui, view, "view"));
+        self.note(ui, view);
+        self.ask_about_changes(ui);
+    }
+
+    fn on_exit(&mut self) {
+        self.settings.write();
+    }
+}
+
+/// A part of the window that draws nothing outside itself.
+pub fn inside(ui: &mut Ui, rect: Rect, name: &str) -> Ui {
+    let rect = rect.shrink(1.0);
+    let mut own = ui.new_child(egui::UiBuilder::new().id_salt(name).max_rect(rect));
+    own.set_clip_rect(rect);
+    own
+}
+
+/// Beside the program, or where he has put it.
+fn library_folder() -> Option<PathBuf> {
+    let named = std::env::var_os("FORM_LIBRARY").map(PathBuf::from);
+    let beside = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join("library")));
+    named.into_iter().chain(beside).find(|p| p.is_dir())
+}

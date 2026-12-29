@@ -12,7 +12,7 @@ pub use file::{FileError, open, save};
 pub use layers::*;
 pub use presets::{Preset, Shelf, shelf};
 pub use recipe::read_recipe;
-pub use shape::{Laying, Shape, Surface, lay_part};
+pub use shape::{Laying, Shape, Surface, lay_part, mirrors};
 pub use store::Store;
 
 use app_mesh::{QuadMesh, Source};

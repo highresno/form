@@ -4,7 +4,7 @@ struct View {
     show: vec4f,
     // strength of lines over what is behind, window width, height, pixels per point
     window: vec4f,
-    // a part that stands out, an island that stands out, tiles of the checker, -
+    // a part that stands out, an island that stands out, tiles of the checker, how far lines are lifted
     chosen: vec4f,
     // 2D: offset and scale
     flat_: vec4f,
@@ -140,11 +140,13 @@ fn checker(uv: vec2f, tint: vec3f) -> vec3f {
     return vec4f(c, 1.);
 }
 
+fn lifted(d: vec3f) -> vec3f { return d / max(length(d), 1e-6) * u.chosen.w; }
 struct L { @builtin(position) at: vec4f, @location(0) color: vec4f, @location(1) side: f32, @location(2) half_: f32 }
 @vertex fn line(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> L {
     let l = lines[i];
-    var a = u.clip * vec4f(l.a, 1.);
-    var b = u.clip * vec4f(l.b, 1.);
+    // Towards the eye, so that the model does not cover the lines that lie on it.
+    var a = u.clip * vec4f(l.a + lifted(u.eye.xyz - l.a * u.eye.w), 1.);
+    var b = u.clip * vec4f(l.b + lifted(u.eye.xyz - l.b * u.eye.w), 1.);
     let near = 1e-3;
     if (a.w < near && b.w < near) { return L(vec4f(2., 2., 2., 1.), vec4f(0.), 0., 1.); }
     if (a.w < near) { a = mix(a, b, (near - a.w) / (b.w - a.w)); }
@@ -160,8 +162,6 @@ struct L { @builtin(position) at: vec4f, @location(0) color: vec4f, @location(1)
     var c = select(a, b, end > .5);
     let off = (vec2f(-dir.y, dir.x) * side + dir * (end * 2. - 1.) * .35) * half_;
     c = vec4f(c.xy + off / s * c.w, c.z, c.w);
-    // Lifted a little towards the eye, so that lines on the surface are not eaten by it.
-    c.z -= 6e-4 * c.w * u.eye.w;
     return L(c, unpack4x8unorm(l.color), side, half_);
 }
 @fragment fn stroke(l: L) -> @location(0) vec4f {

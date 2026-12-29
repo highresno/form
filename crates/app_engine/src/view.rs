@@ -91,6 +91,8 @@ pub struct Look {
     /// How much shows of lines behind the model.
     pub behind: f32,
     pub checker: f32,
+    /// How far lines are brought towards the eye, as part of the size of the model.
+    pub lift: f32,
 }
 
 impl Default for Look {
@@ -105,6 +107,7 @@ impl Default for Look {
             island: None,
             behind: 0.12,
             checker: 24.0,
+            lift: 0.002,
         }
     }
 }
@@ -313,7 +316,8 @@ impl Engine {
         n[20..24].copy_from_slice(&[mode, channel, look.exposure, look.turn]);
         n[24..28].copy_from_slice(&[1.0, scene.size[0] as f32, scene.size[1] as f32, scene.points]);
         let chosen = |c: Option<u32>| c.map_or(-1.0, |c| c as f32);
-        n[28..31].copy_from_slice(&[chosen(look.part), chosen(look.island), look.checker]);
+        let lift = if flat { 0.0 } else { look.lift };
+        n[28..32].copy_from_slice(&[chosen(look.part), chosen(look.island), look.checker, lift]);
         let mut faint = n;
         faint[24] = look.behind;
         let Some((_, still, still_count)) = &self.shown.lines else { return };

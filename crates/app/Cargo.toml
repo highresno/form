@@ -1,0 +1,33 @@
+[package]
+name = "app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "form"
+path = "src/main.rs"
+
+[dependencies]
+app_engine.workspace = true
+app_labels.workspace = true
+app_mesh.workspace = true
+app_project.workspace = true
+app_retopo.workspace = true
+app_ui_kit.workspace = true
+app_uv.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+glam.workspace = true
+image.workspace = true
+log.workspace = true
+rayon.workspace = true
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland", "pollster"] }
+serde.workspace = true
+serde_json.workspace = true
+wgpu.workspace = true
