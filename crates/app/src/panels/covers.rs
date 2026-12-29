@@ -1,14 +1,13 @@
 //! Masks painted by hand. Every one of them has the same small picture, clicks, menu, drag and values, wherever it is.
 
+use super::inside::List;
 use crate::app::{App, Workspace};
 use crate::view::tip;
 use app_engine::{Channel, Seen};
-use app_labels::label;
+use app_labels::{label, of};
 use app_project::{Cover, Layer, LayerKind, Spot};
 use app_ui_kit::tokens;
-use app_ui_kit::{
-    Did, Spec, color_field, heading, icon_button, menu_on_right, menu_row, separator, toggle, value, words,
-};
+use app_ui_kit::{Did, Spec, color_field, icon_button, menu_on_right, menu_row, separator, toggle, value, words};
 use egui::{Color32, CursorIcon, Key, Modifiers, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 /// Black to paint with, white to erase with: so it is every time he goes into a mask.
@@ -55,14 +54,15 @@ impl App {
             && self.workspace == Workspace::Paint
             && !self.sees_alone()
             && self.channel != Some(Channel::Mask)
-            && self.cover_now().is_some_and(|c| c.on)
-            && self.project().is_some_and(|p| self.chosen.layer.and_then(|id| p.layer(id)).is_some_and(|l| l.on))
+            && self.chosen.mask.is_some_and(|spot| {
+                self.project().is_some_and(|p| p.layer_of(spot).is_some_and(|l| l.on && l.is_on(spot)))
+            })
     }
 
     /// The mask that the engine should keep a picture of.
     pub fn seen_mask(&self) -> Option<Seen> {
         if self.sees_alone() || self.has_overlay() {
-            return self.chosen.mask.map(Seen::One);
+            return self.chosen.mask.map(if self.sees_alone() { Seen::Alone } else { Seen::One });
         }
         self.chosen.layer.filter(|_| self.channel == Some(Channel::Mask)).map(Seen::Whole)
     }
@@ -71,13 +71,29 @@ impl App {
         self.apply(Did::Done, name, |p| p.cover_mut(spot).map(change).unwrap_or_default());
     }
 
+    fn switch(&mut self, spot: Spot, is_on: bool) {
+        self.edit(on_or_off(is_on), |p| p.layer_of_mut(spot).into_iter().for_each(|l| l.switch(spot)));
+    }
+
+    /// As new, with nothing painted and nothing set.
+    pub fn clear_mask(&mut self, spot: Spot) {
+        self.edit("cover.clear", |p| {
+            let Some(layer) = p.layer_of_mut(spot) else { return };
+            let fresh = layer.fresh(spot);
+            layer.cover_mut(spot).into_iter().for_each(|c| *c = fresh.clone());
+        });
+    }
+
     /// The small picture of a mask, and all that can be done with it there.
     pub fn cover_picture(&mut self, ui: &mut Ui, layer: &Layer, spot: Spot, rect: Rect) {
-        let Some(cover) = layer.cover(spot) else { return };
+        if layer.cover(spot).is_none() {
+            return;
+        }
+        let is_on = layer.is_on(spot);
         let faded = if layer.on { 1.0 } else { tokens::DISABLED };
         let painter = ui.painter();
         match self.thumbs.of(&self.engine, &self.render, spot) {
-            Some(id) if cover.on => {
+            Some(id) if is_on => {
                 painter.image(id, rect, WHOLE, Color32::WHITE.gamma_multiply(faded));
             }
             _ => {
@@ -85,7 +101,7 @@ impl App {
             }
         }
         painter.rect_stroke(rect, tokens::RADIUS_SMALL, Stroke::new(1.0, tokens::SWATCH_EDGE), StrokeKind::Inside);
-        if !cover.on {
+        if !is_on {
             let (inner, line) = (rect.shrink(2.0), Stroke::new(2.0, tokens::DANGER));
             painter.line_segment([inner.left_top(), inner.right_bottom()], line);
             painter.line_segment([inner.right_top(), inner.left_bottom()], line);
@@ -97,7 +113,7 @@ impl App {
         if r.clicked() {
             let held = ui.input(|i| i.modifiers);
             if held.shift {
-                self.edit_cover(on_or_off(cover), spot, |c| c.on = !c.on);
+                self.switch(spot, is_on);
             } else {
                 let again = self.chosen.mask == Some(spot) && self.is_alone;
                 self.go_into(layer.id, spot);
@@ -105,42 +121,64 @@ impl App {
             }
         }
         if r.drag_started() {
-            self.mask_drag = Some(spot);
+            // In the list it goes with all that it is made of.
+            match spot {
+                Spot::Mask(id) => self.item_drag = Some((layer.id, List::Masks, id)),
+                _ => self.mask_drag = Some(spot),
+            }
         }
         if self.mask_drag == Some(spot) {
             self.carry(ui, spot, rect);
         }
-        menu_on_right(&r, |ui| self.cover_menu(ui, layer.id, spot, cover));
-        app_ui_kit::tip(r, label("cover.master"));
+        menu_on_right(&r, |ui| self.cover_menu(ui, layer, spot));
+        let words = match spot {
+            Spot::Mask(id) => layer.mask(id).map(|m| of("mask", m.kind.code())).unwrap_or_default(),
+            Spot::Filter(_) => label("cover.filter").to_owned(),
+            _ => label("cover.master").to_owned(),
+        };
+        app_ui_kit::tip(r, &words);
     }
 
     fn go_into(&mut self, layer: u64, spot: Spot) {
-        if self.chosen.layer != Some(layer) {
-            (self.chosen.layer, self.chosen.open) = (Some(layer), [None; 3]);
-        }
+        self.chosen.layer = Some(layer);
+        self.chosen.item = match spot {
+            Spot::Mask(id) | Spot::Filter(id) => Some(id),
+            _ => None,
+        };
         self.choose_mask(Some(spot));
     }
 
-    fn cover_menu(&mut self, ui: &mut Ui, layer: u64, spot: Spot, cover: &Cover) {
-        let name = on_or_off(cover);
-        if menu_row(ui, Some(if cover.on { "eyeoff" } else { "eye" }), label(name), "Shift", false, true) {
-            self.edit_cover(name, spot, |c| c.on = !c.on);
+    fn cover_menu(&mut self, ui: &mut Ui, layer: &Layer, spot: Spot) {
+        let is_on = layer.is_on(spot);
+        if menu_row(ui, Some(if is_on { "eyeoff" } else { "eye" }), label(on_or_off(is_on)), "Shift", false, true) {
+            self.switch(spot, is_on);
         }
         if menu_row(ui, Some("invert"), label("cover.invert"), "", false, true) {
             self.edit_cover("cover.invert", spot, |c| c.invert = !c.invert);
         }
-        for (code, black) in [("cover.white", false), ("cover.black", true)] {
-            if menu_row(ui, Some("fill"), label(code), "", false, true) {
-                self.edit_cover(code, spot, |c| c.fill(black));
+        if is_painted(layer, spot) {
+            for (code, black) in [("cover.white", false), ("cover.black", true)] {
+                if menu_row(ui, Some("fill"), label(code), "", false, true) {
+                    self.edit_cover(code, spot, |c| c.fill(black));
+                }
+            }
+            let is_changed = layer.cover(spot).is_some_and(|c| *c != layer.fresh(spot));
+            if menu_row(ui, Some("eraser"), label("cover.clear"), "", false, is_changed) {
+                self.clear_mask(spot);
             }
         }
-        if menu_row(ui, Some("bin"), label("cover.clear"), "", false, *cover != Cover::default()) {
-            self.edit_cover("cover.clear", spot, Cover::clear);
+        if let Spot::Mask(id) = spot {
+            if menu_row(ui, Some("copy"), label("action.duplicate"), "", false, true) {
+                self.copy_item(layer.id, id);
+            }
+            if menu_row(ui, Some("bin"), label("action.delete"), "", false, true) {
+                self.delete_item(layer.id, id);
+            }
         }
         separator(ui);
         let is_alone = self.is_alone && self.chosen.mask == Some(spot);
         if menu_row(ui, Some("mask"), label("cover.alone"), "Alt", is_alone, true) {
-            self.go_into(layer, spot);
+            self.go_into(layer.id, spot);
             self.is_alone = !is_alone;
         }
         if menu_row(ui, Some("compare"), label("cover.overlay"), "\\", self.settings.overlay, true) {
@@ -169,9 +207,8 @@ impl App {
     }
 
     /// Takes the mask he drags, when he lets go of it over `row`.
-    pub fn drop_mask(&mut self, ui: &Ui, layer: &Layer, row: Rect) {
+    pub fn drop_mask(&mut self, ui: &Ui, layer: &Layer, to: Spot, row: Rect) {
         let Some(from) = self.mask_drag else { return };
-        let to = Spot::Master(layer.id);
         let is_over = ui.input(|i| i.pointer.latest_pos()).is_some_and(|p| row.intersect(ui.clip_rect()).contains(p));
         if !is_over || from == to {
             return;
@@ -185,7 +222,7 @@ impl App {
         self.edit(if copies { "cover.copied" } else { "cover.replaced" }, |p| {
             let Some(moved) = p.cover(from).cloned() else { return };
             if let Some(old) = p.cover_mut(from).filter(|_| !copies) {
-                old.clear();
+                *old = Cover::default();
             }
             if let Some(new) = p.cover_mut(to) {
                 *new = moved;
@@ -203,8 +240,9 @@ impl App {
 
     // ---- its values ----
 
-    pub fn cover_values(&mut self, ui: &mut Ui, spot: Spot, cover: &Cover) {
-        heading(ui, label("cover.master"));
+    pub fn cover_values(&mut self, ui: &mut Ui, layer: &Layer, spot: Spot) {
+        let Some(cover) = layer.cover(spot) else { return };
+        let (is_on, is_painted) = (layer.is_on(spot), is_painted(layer, spot));
         let mut v = [cover.density, cover.feather, cover.expand];
         let far = Spec { range: [-EXPAND, EXPAND], ..Spec::new(0.0, EXPAND, 0.0).percent() };
         let all: [(&'static str, Spec, fn(&mut Cover) -> &mut f32); 3] = [
@@ -220,15 +258,19 @@ impl App {
         ui.horizontal(|ui| {
             ui.add_space(tokens::SPACE_2);
             ui.spacing_mut().item_spacing.x = tokens::SPACE_1;
-            if icon_button(ui, "invert", label("cover.invert"), cover.invert, true).clicked() {
+            if icon_button(ui, "invert", label("cover.invert"), layer.is_inverted(spot), true).clicked() {
                 self.edit_cover("cover.invert", spot, |c| c.invert = !c.invert);
             }
-            let name = on_or_off(cover);
-            if icon_button(ui, if cover.on { "eye" } else { "eyeoff" }, label(name), false, true).clicked() {
-                self.edit_cover(name, spot, |c| c.on = !c.on);
+            if icon_button(ui, if is_on { "eye" } else { "eyeoff" }, label(on_or_off(is_on)), false, true).clicked() {
+                self.switch(spot, is_on);
             }
-            if icon_button(ui, "mask", label("cover.alone"), self.is_alone, true).clicked() {
-                self.is_alone = !self.is_alone;
+            let is_alone = self.is_alone && self.chosen.mask == Some(spot);
+            if icon_button(ui, "mask", label("cover.alone"), is_alone, true).clicked() {
+                self.go_into(layer.id, spot);
+                self.is_alone = !is_alone;
+            }
+            if !is_painted {
+                return;
             }
             for (code, black) in [("cover.white", false), ("cover.black", true)] {
                 let (rect, r) =
@@ -241,8 +283,9 @@ impl App {
                     self.edit_cover(code, spot, |c| c.fill(black));
                 }
             }
-            if icon_button(ui, "bin", label("cover.clear"), false, *cover != Cover::default()).clicked() {
-                self.edit_cover("cover.clear", spot, Cover::clear);
+            let is_changed = *cover != layer.fresh(spot);
+            if icon_button(ui, "eraser", label("cover.clear"), false, is_changed).clicked() {
+                self.clear_mask(spot);
             }
         });
         ui.add_space(tokens::SPACE_2);
@@ -258,8 +301,9 @@ impl App {
     // ---- the brush ----
 
     fn paints_a_mask(&self) -> bool {
-        let kind = self.project().and_then(|p| Some(p.layer(self.chosen.layer?)?.kind));
-        self.chosen.mask.is_some() || kind.is_some_and(|k| k != LayerKind::Paint)
+        let Some(layer) = self.project().and_then(|p| p.layer(self.chosen.layer?).cloned()) else { return false };
+        let is_in_mask = self.chosen.item.is_some_and(|id| layer.mask(id).is_some());
+        self.chosen.mask.is_some() || is_in_mask || layer.kind != LayerKind::Paint
     }
 
     /// What the brush lays on, in front of what X changes it with.
@@ -311,6 +355,11 @@ impl App {
     }
 }
 
-fn on_or_off(cover: &Cover) -> &'static str {
-    if cover.on { "cover.disable" } else { "cover.enable" }
+fn on_or_off(is_on: bool) -> &'static str {
+    if is_on { "cover.disable" } else { "cover.enable" }
+}
+
+/// Smart masks are made from the maps. All others are painted.
+pub fn is_painted(layer: &Layer, spot: Spot) -> bool {
+    !matches!(spot, Spot::Mask(id) if layer.mask(id).is_some_and(|m| !m.is_painted()))
 }

@@ -2,7 +2,7 @@
 
 use crate::gpu::{Give, target};
 use crate::{Engine, Pictures, Tex};
-use app_project::{Layer, Project, Spot, Stroke, Tip};
+use app_project::{Base, Cover, Layer, Project, Spot, Stroke, Tip};
 use glam::Vec3;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,7 +14,7 @@ const AT_ONCE: usize = 32;
 pub struct Painted {
     tex: Tex,
     done: Vec<Arc<Stroke>>,
-    black: bool,
+    base: Base,
     /// Counts up, so that the layers know when to look again.
     pub version: u64,
 }
@@ -107,13 +107,15 @@ impl Engine {
         self.library.pictures(&self.gpu, &self.p.smaller, &self.smooth, path)
     }
 
-    fn blank(&self, spot: Spot, black: bool) -> Tex {
+    /// Masks in the list of a layer know where they are painted, as the content does. The others are one grey.
+    fn blank(&self, spot: Spot, base: Base) -> Tex {
         let n = self.maps.as_ref().map_or(1, |m| m.size);
-        let (format, value) =
-            if spot.is_mask() { (F::R8Unorm, if black { 0.0 } else { 1.0 }) } else { (F::Rgba8Unorm, 0.0) };
+        let format = if matches!(spot, Spot::Content(_) | Spot::Mask(_)) { F::Rgba8Unorm } else { F::R8Unorm };
+        let value = f64::from(u8::from(base == Base::White));
+        let a = f64::from(u8::from(base != Base::Clear));
         let tex = self.gpu.square(n, format);
         let mut e = self.gpu.begin();
-        drop(target(&mut e, &[&tex.view], Some(wgpu::Color { r: value, g: value, b: value, a: value }), None));
+        drop(target(&mut e, &[&tex.view], Some(wgpu::Color { r: value, g: value, b: value, a }), None));
         self.gpu.end(e);
         tex
     }
@@ -193,22 +195,22 @@ impl Engine {
         let start = Instant::now();
         let mut left = false;
         let mut old = std::mem::take(&mut self.painted);
-        for (spot, strokes, black) in project.layers.iter().flat_map(|l| l.paintings()) {
+        for (spot, strokes, base) in project.layers.iter().flat_map(|l| l.paintings()) {
             let before = old.remove(&spot);
-            if strokes.is_empty() && !black {
+            if strokes.is_empty() && base == Base::Clear {
                 if before.is_some() {
                     self.stack.version += 1;
                 }
                 continue;
             }
             let same = before.filter(|p| {
-                p.black == black
+                p.base == base
                     && p.done.len() <= strokes.len()
                     && p.done.iter().zip(strokes).all(|(a, b)| Arc::ptr_eq(a, b) || a == b)
             });
             let mut p = same.unwrap_or_else(|| {
                 self.stack.version += 1;
-                Painted { tex: self.blank(spot, black), done: vec![], black, version: self.stack.version }
+                Painted { tex: self.blank(spot, base), done: vec![], base, version: self.stack.version }
             });
             while let Some(stroke) = strokes.get(p.done.len()) {
                 if start.elapsed() > Duration::from_millis(24) {
@@ -245,13 +247,13 @@ impl Engine {
     }
 
     fn bring_live(&mut self, project: &Project, spot: Spot, stroke: &Stroke, n: u32) {
-        let black = project.cover(spot).is_some_and(|c| c.black);
+        let base = project.cover(spot).map_or(Base::Clear, Cover::base);
         let fits =
             self.live.as_ref().is_some_and(|l| l.spot == spot && l.points <= stroke.points.len() && l.points > 0);
         let mut live = match self.live.take() {
             Some(l) if fits => l,
             _ => {
-                let shown = self.blank(spot, black);
+                let shown = self.blank(spot, base);
                 Live { spot, cover: self.gpu.square(n, F::R8Unorm), points: 0, shown, version: 0 }
             }
         };
@@ -263,7 +265,7 @@ impl Engine {
             let under = match self.painted.get(&spot) {
                 Some(p) => &p.tex,
                 None => {
-                    blank = self.blank(spot, black);
+                    blank = self.blank(spot, base);
                     &blank
                 }
             };
@@ -288,6 +290,6 @@ impl Engine {
             let live = self.live.as_ref().filter(|l| l.spot == spot).map_or(0, |l| l.version);
             self.painted.get(&spot).map_or(0, |p| p.version).max(live)
         };
-        layer.paintings().iter().map(|(spot, ..)| of(*spot)).max().unwrap_or(0)
+        layer.covers().map(|(spot, _)| of(spot)).fold(of(Spot::Content(layer.id)), u64::max)
     }
 }

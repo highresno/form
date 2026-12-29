@@ -114,7 +114,13 @@ impl Project {
     pub fn layer_of(&self, spot: Spot) -> Option<&Layer> {
         match spot {
             Spot::Content(id) | Spot::Master(id) => self.layer(id),
+            Spot::Mask(id) | Spot::Filter(id) => self.layers.iter().find(|l| l.has(id)),
         }
+    }
+
+    pub fn layer_of_mut(&mut self, spot: Spot) -> Option<&mut Layer> {
+        let id = self.layer_of(spot)?.id;
+        self.layer_mut(id)
     }
 
     pub fn cover(&self, spot: Spot) -> Option<&Cover> {
@@ -139,11 +145,21 @@ impl Project {
         let mut last = None;
         for mut layer in layers {
             layer.id = self.new_id();
+            layer.ids().for_each(|id| *id = self.new_id());
             last = Some(layer.id);
             self.layers.insert(at, layer);
             at += 1;
         }
         last
+    }
+
+    /// Files from before masks and filters had numbers.
+    pub(crate) fn number(&mut self) {
+        let next = &mut self.next_id;
+        for id in self.layers.iter_mut().flat_map(Layer::ids).filter(|id| **id == 0) {
+            *next += 1;
+            *id = *next;
+        }
     }
 
     pub fn add_step(&mut self, step: Step) -> u64 {

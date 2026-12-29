@@ -6,9 +6,9 @@ use crate::work::Shaped;
 use app_engine::Line;
 use app_labels::label;
 use app_mesh::{Bvh, NONE};
-use app_project::{Layer, LayerKind, Spot, Stroke};
+use app_project::{Layer, LayerKind, Mask, Spot, Stroke};
 use app_retopo::steps::{self, Step};
-use app_ui_kit::tokens;
+use app_ui_kit::{Did, tokens};
 use app_uv::Place;
 use egui::{Color32, Key, Modifiers, Pos2, Ui};
 use glam::{Vec2, Vec3};
@@ -540,7 +540,7 @@ impl App {
                     (_, true) => "done.erase",
                     _ => "done.paint",
                 };
-                self.edit(name, |p| {
+                self.apply(Did::Done, name, |p| {
                     if let Some(all) = p.strokes_mut(spot) {
                         all.push(Arc::new(stroke));
                     }
@@ -594,7 +594,7 @@ impl App {
             None => {
                 let mut id = None;
                 self.edit("done.add_layer", |p| id = p.add_layers(vec![Layer::paint()], None));
-                self.chosen.layer = id;
+                self.choose_layer(id);
                 Layer { id: id.unwrap_or(0), ..Layer::paint() }
             }
         };
@@ -603,19 +603,19 @@ impl App {
             self.say("eyeoff", label("note.hidden_layer").to_owned());
             return;
         }
-        // Only a layer of paint can be painted itself. On the others the brush is for the mask.
-        if self.chosen.mask.is_none() && layer.kind != LayerKind::Paint {
-            self.choose_mask(Some(Spot::Master(layer.id)));
-        }
-        let spot = self.chosen.mask.unwrap_or(Spot::Content(layer.id));
+        let spot = self.spot_to_paint(&layer);
+        let Some(project) = self.project() else { return };
+        let Some(layer) = project.layer(layer.id) else { return };
         let (color, erase, count) = match layer.cover(spot) {
             Some(c) => {
-                if !c.on {
+                if !layer.is_on(spot) {
                     self.say("eyeoff", label("note.mask_off").to_owned());
                     return;
                 }
-                let grey = self.ink[usize::from(erase)];
-                ([if c.invert { 1.0 - grey } else { grey }; 3], false, c.strokes.len())
+                // In the list the eraser makes it see-through again. The others have nothing below them.
+                let clears = matches!(spot, Spot::Mask(_)) && self.now_tool() == Tool::Eraser;
+                let grey = self.ink[usize::from(erase && !clears)];
+                ([if layer.is_inverted(spot) { 1.0 - grey } else { grey }; 3], clears, c.strokes.len())
             }
             None => (self.settings.color, erase, layer.strokes.len()),
         };
@@ -641,6 +641,35 @@ impl App {
         self.paint_along(eye, start, at, &flat, &mut stroke, pressure(ui));
         self.last_painted = Some(at);
         self.hold = Hold::Paint { spot, stroke };
+    }
+
+    /// What the brush is for now. A smart mask cannot be painted, so it gets a painted one over it.
+    fn spot_to_paint(&mut self, layer: &Layer) -> Spot {
+        if let Some(id) = self.chosen.item
+            && let Some(i) = layer.masks.iter().position(|m| m.id == id && !m.is_painted())
+        {
+            let over = layer.masks.get(i + 1).filter(|m| m.is_painted() && m.is_on()).map(|m| m.id);
+            let mut new = over.unwrap_or(0);
+            if over.is_none() {
+                // One step back takes both it and the stroke.
+                self.apply(Did::Drag, "done.paint_mask", |p| {
+                    new = p.new_id();
+                    let masks = p.layer_mut(layer.id).map(|l| &mut l.masks);
+                    masks.into_iter().for_each(|m| m.insert(i + 1, Mask { id: new, ..Mask::painted() }));
+                });
+            }
+            let ink = self.ink;
+            self.go_to_item(layer.id, new);
+            self.ink = ink;
+        }
+        // Only a layer of paint can be painted itself. On the others the brush is for the mask.
+        if self.chosen.mask.is_none() && layer.kind != LayerKind::Paint {
+            self.chosen.item = None;
+            let ink = self.ink;
+            self.choose_mask(Some(Spot::Master(layer.id)));
+            self.ink = ink;
+        }
+        self.chosen.mask.unwrap_or(Spot::Content(layer.id))
     }
 
     fn paint_along(

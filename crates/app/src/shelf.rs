@@ -234,8 +234,7 @@ impl App {
                     p.layers.clear();
                     id = p.add_layers(layers, None);
                 });
-                self.chosen.layer = id;
-                self.chosen.open = [None; 3];
+                self.choose_layer(id);
             }
             Some(Does::Layers(layers)) => self.add_layers("done.preset", layers),
             Some(Does::Filters(filters)) => {

@@ -236,11 +236,7 @@ impl App {
                     self.edit("done.delete", |p| p.retopo.steps.retain(|s| s.id != id));
                 }
             }
-            Workspace::Paint => {
-                if let Some(id) = self.chosen.layer {
-                    self.delete_layer(id);
-                }
-            }
+            Workspace::Paint => self.delete_in_paint(),
             _ => {}
         }
     }
@@ -250,7 +246,6 @@ impl App {
         let Some(i) = p.layers.iter().position(|l| l.id == id) else { return };
         self.edit("done.delete", |p| p.layers.retain(|l| l.id != id));
         let next = if i > 0 { p.layers.get(i - 1) } else { p.layers.get(1) };
-        self.chosen.layer = next.map(|l| l.id);
-        self.chosen.open = [None; 3];
+        self.choose_layer(next.map(|l| l.id));
     }
 }

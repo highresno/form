@@ -70,6 +70,9 @@ pub const SIDE_WIDTH: f32 = 228.0;
 pub const VALUE_WIDTH: f32 = 104.0;
 pub const SHELF: f32 = 178.0;
 pub const CARD: [f32; 2] = [90.0, 112.0];
+/// The rows of what is in a layer, and the small pictures there.
+pub const ROW_INSIDE: f32 = 28.0;
+pub const THUMB_SMALL: f32 = 20.0;
 pub const THUMB: f32 = 26.0;
 /// Over what a mask hides, until he picks another.
 pub const OVERLAY: [f32; 3] = [1.0, 0.0, 0.0];

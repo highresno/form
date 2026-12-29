@@ -76,8 +76,8 @@ pub struct Chosen {
     pub mask: Option<Spot>,
     /// A place on the island.
     pub island: Option<glam::Vec3>,
-    /// The mask and the filter that show their values: mask, filter on the layer, filter on the mask.
-    pub open: [Option<usize>; 3],
+    /// The mask or the filter in the layer that shows its values.
+    pub item: Option<u64>,
     pub renaming: Option<(u64, String)>,
 }
 
@@ -139,6 +139,10 @@ pub struct App {
     pub is_alone: bool,
     /// A mask on its way to another layer.
     pub mask_drag: Option<Spot>,
+    /// A mask or filter on its way to another place: its layer, its list and its number.
+    pub item_drag: Option<(u64, crate::panels::List, u64)>,
+    /// The layers that show what is in them.
+    pub open_layers: std::collections::HashSet<u64>,
     pub shelf: crate::shelf::Pictures,
     pub thumbs: crate::picture::Thumbs,
     pub toast: Option<Toast>,
@@ -229,6 +233,8 @@ impl App {
             ink: crate::panels::INK,
             is_alone: false,
             mask_drag: None,
+            item_drag: None,
+            open_layers: Default::default(),
             shelf: crate::shelf::Pictures::new(&cc.egui_ctx),
             thumbs: Default::default(),
             toast: None,

@@ -92,6 +92,7 @@ pub fn open(path: &Path) -> Result<(Project, Model), FileError> {
     if head.format < 2 {
         head.project.layers.iter_mut().for_each(Layer::renew);
     }
+    head.project.number();
     let body = &rest[long..];
     let words = head.points * 3 + head.triangles * (3 + 9 + if head.has_uv { 6 } else { 0 });
     if body.len() != words * 4 {

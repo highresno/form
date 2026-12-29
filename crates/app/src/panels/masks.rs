@@ -1,32 +1,16 @@
 //! Everything about the chosen layer: how it looks, where it shows, and its smart filters.
 
+use super::inside::List;
 use super::layers::name_of;
 use super::retopo::ends;
 use crate::app::App;
 use app_labels::{label, of};
-use app_project::{Blend, Decal, Filter, FilterKind, Layer, LayerKind, Mask, MaskKind, MaskMode, PatternKind};
+use app_project::{Blend, Decal, Filter, FilterKind, Layer, LayerKind, Mask, MaskKind, MaskMode, PatternKind, Spot};
 use app_ui_kit::{
-    Did, Pick, Row, Spec, chip, color_field, dropdown, heading, icon_button_at, list_row, menu_heading, menu_row,
-    menu_under, toggle, value, words,
+    Did, Pick, Spec, chip, color_field, dropdown, heading, icon_button_at, menu_heading, menu_row, menu_under, value,
+    words,
 };
 use egui::{Rect, Ui, vec2};
-
-/// Which list of filters.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum On {
-    Layer,
-    Mask,
-}
-
-impl On {
-    fn of(self, layer: &Layer) -> &Vec<Filter> {
-        if self == Self::Layer { &layer.filters } else { &layer.mask_filters }
-    }
-
-    fn of_mut(self, layer: &mut Layer) -> &mut Vec<Filter> {
-        if self == Self::Layer { &mut layer.filters } else { &mut layer.mask_filters }
-    }
-}
 
 fn choose<T: Copy + PartialEq>(
     ui: &mut Ui,
@@ -99,7 +83,7 @@ impl App {
             self.look_values(ui, layer);
         }
         self.mask_part(ui, layer);
-        self.filter_part(ui, layer, On::Layer);
+        self.filter_part(ui, layer);
         if layer.kind == LayerKind::Fill {
             self.pattern_part(ui, layer);
         }
@@ -200,7 +184,11 @@ impl App {
         let r = icon_button_at(ui, add, "plus", label("action.add"), false, true);
         let (mut new, mut filter) = (None, None);
         menu_under(&r, false, |ui| {
-            for kind in MaskKind::ALL {
+            if menu_row(ui, Some("brush"), label("mask.painted"), "", false, true) {
+                new = Some(Mask::painted());
+            }
+            menu_heading(ui, label("mask.smart"));
+            for kind in MaskKind::ALL.iter().filter(|k| **k != MaskKind::Painted) {
                 if *kind == MaskKind::Library && self.engine.library.masks.is_empty() {
                     continue;
                 }
@@ -217,123 +205,106 @@ impl App {
         });
         if let Some(mut mask) = new {
             mask.part = self.chosen.part.unwrap_or(0);
-            mask.picture = self.engine.library.masks.first().map(|e| e.path.clone());
+            if mask.kind == MaskKind::Library {
+                mask.picture = self.engine.library.masks.first().map(|e| e.path.clone());
+            }
             if mask.kind == MaskKind::Pattern {
                 (mask.pattern, mask.scale) = (PatternKind::Dots, 1.0);
             }
-            self.change(Did::Done, "done.mask", id, |l| l.masks.push(mask));
-            self.chosen.open = [Some(layer.masks.len()), None, None];
+            self.add_inside(id, "done.mask", |l, new| l.masks.push(Mask { id: new, ..mask }));
         }
         if let Some(kind) = filter {
-            self.add_filter(kind, On::Mask, layer);
+            self.add_inside(id, "done.filter", |l, new| {
+                l.mask_filters.push(Filter { id: new, ..Filter::new(kind) });
+            });
         }
         if icon_button_at(ui, invert, "invert", label("layer.invert_mask"), layer.mask_invert, true).clicked() {
             self.change(Did::Done, "layer.invert_mask", id, |l| l.mask_invert = !l.mask_invert);
         }
-        for (i, mask) in layer.masks.iter().enumerate() {
-            self.one_mask(ui, layer, i, mask);
-        }
-        for i in 0..layer.mask_filters.len() {
-            self.one_filter(ui, layer, On::Mask, i);
-        }
+        self.inside_rows(ui, layer, &[List::MaskFilters, List::Masks], None);
     }
 
-    fn one_mask(&mut self, ui: &mut Ui, layer: &Layer, i: usize, mask: &Mask) {
-        let id = layer.id;
-        let is_open = self.chosen.open[0] == Some(i);
-        let name = of("mask", mask.kind.code());
-        let row = Row { icon: Some("mask"), words: &name, on: is_open, faded: !mask.on, after: 72.0, ..Row::default() };
-        let r = list_row(ui, ("mask", i), &row);
-        let [close, eye, shuffle] = ends(r.rect);
-        if icon_button_at(ui, close, "close", label("action.delete"), false, true).clicked() {
-            self.change(Did::Done, "done.delete", id, |l| drop(l.masks.remove(i)));
-            self.chosen.open[0] = None;
-            return;
+    /// One mask alone.
+    pub fn mask_values(&mut self, ui: &mut Ui, layer: &Layer, mask: &Mask) {
+        self.inside_head(ui, layer, mask.id);
+        self.kind_values(ui, mask);
+        // One part has no pattern of its own to change.
+        for (code, spec, get) in MASK.iter().filter(|_| !matches!(mask.kind, MaskKind::Part | MaskKind::Painted)) {
+            let mut own = mask.clone();
+            let mut v = *get(&mut own);
+            let did = value(ui, label(code), &mut v, *spec);
+            self.change_mask(did, code, mask.id, |m| *get(m) = v);
         }
-        let mut change = |did: Did, name: &'static str, change: &mut dyn FnMut(&mut Mask)| {
-            self.change(did, name, id, |l| l.masks.get_mut(i).into_iter().for_each(change));
-        };
-        let (icon, tip) = if mask.on { ("eye", "action.hide") } else { ("eyeoff", "action.show") };
-        if icon_button_at(ui, eye, icon, label(tip), false, true).clicked() {
-            change(Did::Done, "done.mask", &mut |m| m.on = !m.on);
+        if !mask.is_painted()
+            && let Some(m) = choose(ui, label("mask.mode"), "mode", MaskMode::ALL, mask.mode, MaskMode::code)
+        {
+            self.change_mask(Did::Done, "mask.mode", mask.id, |own| own.mode = m);
         }
-        if icon_button_at(ui, shuffle, "refresh", label("action.shuffle"), false, true).clicked() {
-            change(Did::Done, "action.shuffle", &mut |m| m.seed = m.seed.wrapping_mul(7).wrapping_add(3) % 997);
-        }
-        if is_open {
-            match mask.kind {
-                MaskKind::Part => {
-                    let rect = words(ui, label("mask.part_of"));
-                    let parts = self.doc.as_ref().map(|d| d.loaded.model.source.parts.clone()).unwrap_or_default();
-                    let all: Vec<Pick<u32>> = parts
-                        .iter()
-                        .enumerate()
-                        .map(|(k, p)| Pick { value: k as u32, words: p.name.clone(), icon: None })
-                        .collect();
-                    if let Some(part) = dropdown(ui, Some(rect), "mask part", &all, &mask.part) {
-                        self.change(Did::Done, "mask.part_of", id, |l| l.masks[i].part = part);
-                    }
+        self.cover_values(ui, layer, Spot::Mask(mask.id));
+    }
+
+    fn change_mask(&mut self, did: Did, name: &'static str, id: u64, change: impl FnOnce(&mut Mask)) {
+        self.apply(did, name, |p| {
+            p.layer_of_mut(Spot::Mask(id)).and_then(|l| l.mask_mut(id)).map(change).unwrap_or_default();
+        });
+    }
+
+    /// Which part, pattern or picture it is made from.
+    fn kind_values(&mut self, ui: &mut Ui, mask: &Mask) {
+        match mask.kind {
+            MaskKind::Part => {
+                let rect = words(ui, label("mask.part_of"));
+                let parts = self.doc.as_ref().map(|d| d.loaded.model.source.parts.clone()).unwrap_or_default();
+                let all: Vec<Pick<u32>> = parts
+                    .iter()
+                    .enumerate()
+                    .map(|(k, p)| Pick { value: k as u32, words: p.name.clone(), icon: None })
+                    .collect();
+                if let Some(part) = dropdown(ui, Some(rect), "mask part", &all, &mask.part) {
+                    self.change_mask(Did::Done, "mask.part_of", mask.id, |m| m.part = part);
                 }
-                MaskKind::Pattern => {
-                    let all = &PatternKind::ALL[1..];
-                    if let Some(p) = choose(ui, label("pattern.kind"), "pattern", all, mask.pattern, PatternKind::code)
-                    {
-                        self.change(Did::Done, "layer.pattern", id, |l| l.masks[i].pattern = p);
-                    }
+            }
+            MaskKind::Pattern => {
+                let all = &PatternKind::ALL[1..];
+                if let Some(p) = choose(ui, label("pattern.kind"), "pattern", all, mask.pattern, PatternKind::code) {
+                    self.change_mask(Did::Done, "layer.pattern", mask.id, |m| m.pattern = p);
                 }
-                MaskKind::Library => {
-                    let rect = words(ui, label("layer.library"));
-                    let all: Vec<Pick<Option<String>>> = self
-                        .engine
-                        .library
-                        .masks
-                        .iter()
-                        .map(|e| Pick { value: Some(e.path.clone()), words: e.name.clone(), icon: None })
-                        .collect();
-                    if let Some(p) = dropdown(ui, Some(rect), "mask picture", &all, &mask.picture) {
-                        self.change(Did::Done, "layer.library", id, |l| l.masks[i].picture = p);
-                    }
+            }
+            MaskKind::Library => {
+                let rect = words(ui, label("layer.library"));
+                let all: Vec<Pick<Option<String>>> = self
+                    .engine
+                    .library
+                    .masks
+                    .iter()
+                    .map(|e| Pick { value: Some(e.path.clone()), words: e.name.clone(), icon: None })
+                    .collect();
+                if let Some(p) = dropdown(ui, Some(rect), "mask picture", &all, &mask.picture) {
+                    self.change_mask(Did::Done, "layer.library", mask.id, |m| m.picture = p);
                 }
-                _ => {}
             }
-            // One part has no pattern of its own to change.
-            for (code, spec, get) in MASK.iter().filter(|_| mask.kind != MaskKind::Part) {
-                let mut own = mask.clone();
-                let mut v = *get(&mut own);
-                let did = value(ui, label(code), &mut v, *spec);
-                self.change(did, code, id, |l| *get(&mut l.masks[i]) = v);
-            }
-            if let Some(m) = choose(ui, label("mask.mode"), "mode", MaskMode::ALL, mask.mode, MaskMode::code) {
-                self.change(Did::Done, "mask.mode", id, |l| l.masks[i].mode = m);
-            }
-            if toggle(ui, label("action.invert"), mask.invert) {
-                self.change(Did::Done, "action.invert", id, |l| l.masks[i].invert = !l.masks[i].invert);
-            }
-            ui.add_space(6.0);
-        }
-        if r.clicked() {
-            self.chosen.open[0] = if is_open { None } else { Some(i) };
+            _ => {}
         }
     }
 
     // ---- smart filters ----
 
-    fn add_filter(&mut self, kind: FilterKind, on: On, layer: &Layer) {
-        let at = on.of(layer).len();
-        self.change(Did::Done, "done.filter", layer.id, |l| on.of_mut(l).push(Filter::new(kind)));
-        self.chosen.open = if on == On::Layer { [None, Some(at), None] } else { [None, None, Some(at)] };
-    }
-
     /// From the shelf: on the layer that is chosen.
     pub fn add_filters(&mut self, filters: Vec<Filter>) -> bool {
         let Some(layer) = self.project().and_then(|p| p.layer(self.chosen.layer?).cloned()) else { return false };
-        let at = layer.filters.len();
-        self.change(Did::Done, "done.filter", layer.id, |l| l.filters.extend(filters));
-        self.chosen.open = [None, Some(at), None];
+        let mut last = None;
+        self.edit("done.filter", |p| {
+            let new: Vec<Filter> = filters.into_iter().map(|f| Filter { id: p.new_id(), ..f }).collect();
+            last = new.last().map(|f| f.id);
+            p.layer_mut(layer.id).into_iter().for_each(|l| l.filters.extend(new.iter().cloned()));
+        });
+        if let Some(id) = last {
+            self.go_to_item(layer.id, id);
+        }
         true
     }
 
-    fn filter_part(&mut self, ui: &mut Ui, layer: &Layer, on: On) {
+    fn filter_part(&mut self, ui: &mut Ui, layer: &Layer) {
         let head = heading(ui, label("layer.filters"));
         let [add] = ends(head);
         let r = icon_button_at(ui, add, "plus", label("action.add"), false, true);
@@ -347,73 +318,42 @@ impl App {
             new
         });
         if let Some(Some(kind)) = new {
-            self.add_filter(kind, on, layer);
+            self.add_inside(layer.id, "done.filter", |l, id| l.filters.push(Filter { id, ..Filter::new(kind) }));
         }
-        for i in 0..on.of(layer).len() {
-            self.one_filter(ui, layer, on, i);
-        }
+        self.inside_rows(ui, layer, &[List::Filters], None);
     }
 
-    fn one_filter(&mut self, ui: &mut Ui, layer: &Layer, on: On, i: usize) {
-        let filter = &on.of(layer)[i];
-        let slot = if on == On::Layer { 1 } else { 2 };
-        let id = layer.id;
-        let is_open = self.chosen.open[slot] == Some(i);
-        let name = of("filter", filter.kind.code());
-        let row =
-            Row { icon: Some("adjust"), words: &name, on: is_open, faded: !filter.on, after: 72.0, ..Row::default() };
-        let r = list_row(ui, ("filter", slot, i), &row);
-        let [close, eye, up] = ends(r.rect);
-        if icon_button_at(ui, close, "close", label("action.delete"), false, true).clicked() {
-            self.change(Did::Done, "done.delete", id, |l| drop(on.of_mut(l).remove(i)));
-            self.chosen.open[slot] = None;
-            return;
+    /// One filter alone.
+    pub fn filter_values(&mut self, ui: &mut Ui, layer: &Layer, filter: &Filter) {
+        let id = filter.id;
+        self.inside_head(ui, layer, id);
+        let mut set = |did: Did, change: &dyn Fn(&mut Filter)| {
+            self.change(did, "done.filter", layer.id, |l| l.filter_mut(id).into_iter().for_each(change));
+        };
+        for (k, spec) in filter.kind.values().iter().enumerate() {
+            let [low, high] = spec.range;
+            let own = match spec.code {
+                "angle" => Spec::whole(low, high, spec.start).unit("\u{b0}"),
+                "steps" => Spec::whole(low, high, spec.start),
+                _ if high <= 1.0 => Spec { range: spec.range, ..Spec::part(spec.start) },
+                _ => Spec::new(low, high, spec.start).curved(),
+            };
+            let mut v = filter.values[k];
+            let did = value(ui, &of("value", spec.code), &mut v, own);
+            set(did, &|f| f.values[k] = v);
         }
-        let (icon, tip) = if filter.on { ("eye", "action.hide") } else { ("eyeoff", "action.show") };
-        if icon_button_at(ui, eye, icon, label(tip), false, true).clicked() {
-            self.change(Did::Done, "done.filter", id, |l| on.of_mut(l)[i].on = !filter.on);
-        }
-        if i > 0 && icon_button_at(ui, up, "up", label("action.up"), false, true).clicked() {
-            self.change(Did::Done, "done.order", id, |l| on.of_mut(l).swap(i, i - 1));
-            self.chosen.open[slot] = self.chosen.open[slot].map(|o| {
-                if o == i {
-                    i - 1
-                } else if o == i - 1 {
-                    i
-                } else {
-                    o
-                }
-            });
-            return;
-        }
-        if is_open {
-            for (k, spec) in filter.kind.values().iter().enumerate() {
-                let [low, high] = spec.range;
-                let own = match spec.code {
-                    "angle" => Spec::whole(low, high, spec.start).unit("\u{b0}"),
-                    "steps" => Spec::whole(low, high, spec.start),
-                    _ if high <= 1.0 => Spec { range: spec.range, ..Spec::part(spec.start) },
-                    _ => Spec::new(low, high, spec.start).curved(),
-                };
-                let mut v = filter.values[k];
-                let did = value(ui, &of("value", spec.code), &mut v, own);
-                self.change(did, "done.filter", id, |l| on.of_mut(l)[i].values[k] = v);
+        if filter.kind.has_colors() {
+            for (k, code) in ["value.dark", "value.mid", "value.light"].into_iter().enumerate() {
+                let mut color = filter.colors[k];
+                let did = color_row(ui, code, code, &mut color);
+                set(did, &|f| f.colors[k] = color);
             }
-            if filter.kind.has_colors() {
-                for (k, code) in ["value.dark", "value.mid", "value.light"].into_iter().enumerate() {
-                    let mut color = filter.colors[k];
-                    let did = color_row(ui, code, code, &mut color);
-                    self.change(did, "done.filter", id, |l| on.of_mut(l)[i].colors[k] = color);
-                }
-            }
-            let mut opacity = filter.opacity;
-            let did = value(ui, label("value.opacity"), &mut opacity, Spec::part(1.0));
-            self.change(did, "done.filter", id, |l| on.of_mut(l)[i].opacity = opacity);
-            ui.add_space(6.0);
         }
-        if r.clicked() {
-            self.chosen.open[slot] = if is_open { None } else { Some(i) };
-        }
+        let mut opacity = filter.opacity;
+        let did = value(ui, label("value.opacity"), &mut opacity, Spec::part(1.0));
+        set(did, &|f| f.opacity = opacity);
+        heading(ui, label("cover.filter"));
+        self.cover_values(ui, layer, Spot::Filter(id));
     }
 }
 

@@ -188,7 +188,7 @@ impl Engine {
         let unfold = Way { vertex: "unfold", corners: true, ..SCREEN };
         let steps = [N, P, P, P, W];
         let layers = [N, P, P, P, P, P, P, P, P, P, P, T, T, T, S, N];
-        let filters = [N, P, P, P, P];
+        let filters = [N, P, P, P, P, P];
         let to_tangent = [N, X, X, X, X, X, X, X, P, P, X, X, X, X];
         let smaller = [F::Rgba8Unorm, F::Rgb10a2Unorm, F::Rgba16Float]
             .map(|f| (f, gpu.pass(&small, "smaller", &[X, X, X, S, T], &[f], SCREEN)));

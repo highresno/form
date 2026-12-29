@@ -5,6 +5,7 @@ struct Filter { values: vec4f, kind: f32, opacity: f32, seed: f32, pass_: f32, l
 @group(0) @binding(2) var tb: texture_2d<f32>;
 @group(0) @binding(3) var normals: texture_2d<f32>;
 @group(0) @binding(4) var places: texture_2d<f32>;
+@group(0) @binding(5) var limit: texture_2d<f32>;
 
 struct Px { a: vec4f, b: vec4f }
 fn load(p: vec2i) -> Px {
@@ -234,7 +235,9 @@ fn change(at: vec2f, is_mask: bool) -> Px {
             // The edge of a mask moved out, or in below zero. Rings around the place, the outer one the densest.
             let world = abs(v.x);
             let reach = world / u.pixel;
-            var best = own.a.r;
+            // Where it is painted counts most, then how light it is.
+            var best = own;
+            var most = own.a.a * 2. + own.a.r;
             let far = world * 1.6 + u.pixel * 4.;
             for (var ring = 1; ring <= 4; ring++) {
                 let n = ring * 12;
@@ -242,16 +245,21 @@ fn change(at: vec2f, is_mask: bool) -> Px {
                     let a = (f32(i) + f32(ring) * .5) / f32(n) * 6.2831853;
                     let q = at + vec2f(cos(a), sin(a)) * reach * f32(ring) * .25;
                     if (belongs(q, P, far) < .5) { continue; }
-                    let x = between(q).a.r;
-                    best = select(min(best, x), max(best, x), v.x > 0.);
+                    let x = between(q);
+                    let k = x.a.a * 2. + x.a.r;
+                    if (select((k < most), (k > most), v.x > 0.)) { best = x; most = k; }
                 }
             }
-            o.a = vec4f(best);
+            o = best;
         }
-        case 31u: { o.a = mix(vec4f(1.), select(own.a, 1. - own.a, v.x > .5), v.y); }
+        case 31u: {
+            if (is_mask) { o.a = mix(vec4f(v.z), select(own.a, 1. - own.a, v.x > .5), v.y); }
+            else { o.a = vec4f(select(own.a.rgb, own.a.a - own.a.rgb, v.x > .5), own.a.a) * v.y; }
+        }
         default: {}
     }
-    return mixed(own, o, u.opacity);
+    let where_ = textureLoad(limit, min(p, vec2i(textureDimensions(limit)) - 1), 0).r;
+    return mixed(own, o, u.opacity * where_);
 }
 struct Two { @location(0) a: vec4f, @location(1) b: vec4f }
 @fragment fn on_content(s: Screen) -> Two {

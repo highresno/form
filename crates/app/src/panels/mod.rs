@@ -2,6 +2,7 @@
 
 mod bake;
 mod covers;
+mod inside;
 mod layers;
 mod masks;
 mod retopo;
@@ -10,6 +11,7 @@ mod uv;
 use crate::app::{App, Workspace};
 pub use covers::INK;
 use egui::{ScrollArea, Ui};
+pub use inside::List;
 pub use layers::name_of;
 
 /// A panel longer than the window can be pulled.

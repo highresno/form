@@ -153,7 +153,7 @@ fn stick(P: vec3f, N: vec3f) -> Stuck {
     return Out(vec4f(c * cover, cover), vec4f(rough, metal, high, known), vec4f(bend * .5 + .5, has_bend));
 }
 
-/// One more thing on the mask.
+/// One more thing on the mask: what the maps tell, or a mask that is ready in a0.
 @fragment fn mask_one(s: Screen) -> @location(0) vec4f {
     let p = vec2i(s.at.xy);
     let place = textureLoad(places, p, 0);
@@ -162,7 +162,9 @@ fn stick(P: vec3f, N: vec3f) -> Stuck {
     let l = textureLoad(light, p, 0);
     let kind = u32(m.kind);
     var g = 1.;
-    if (kind == 9u) {
+    if (kind == 100u) {
+        g = textureLoad(a0, p, 0).r;
+    } else if (kind == 9u) {
         g = step(abs(place.w - 1. - m.part), .5);
     } else if (kind == 10u || kind == 11u) {
         if (kind == 10u) { g = pattern(u32(m.pattern), place.xyz, N, m.tiles, m.seed).x; }
@@ -180,6 +182,8 @@ fn stick(P: vec3f, N: vec3f) -> Stuck {
         case 1u: { return vec4f(clamp(old + g, 0., 1.)); }
         case 2u: { return vec4f(old * (1. - g)); }
         case 3u: { return vec4f(max(old, g)); }
+        // Painted: it carries its own cover.
+        case 4u: { return vec4f(old * (1. - textureLoad(a0, p, 0).a) + g); }
         default: { return vec4f(old * g); }
     }
 }

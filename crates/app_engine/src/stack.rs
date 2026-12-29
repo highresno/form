@@ -2,7 +2,7 @@
 
 use crate::gpu::Give;
 use crate::{CONTENT, Engine, FINISHED, MASK, Pictures, Tex};
-use app_project::{Cover, Filter, FilterKind, Layer, LayerKind, MaskKind, MaskMode, PatternKind, Spot};
+use app_project::{Cover, Filter, FilterKind, Layer, LayerKind, Mask, MaskKind, MaskMode, PatternKind, Spot};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -39,7 +39,10 @@ impl Stack {
 pub enum Seen {
     /// All the masks of a layer together.
     Whole(u64),
+    /// White where it hides nothing.
     One(Spot),
+    /// The same, but grey where nothing is painted.
+    Alone(Spot),
 }
 
 /// What the filter shader does with masks alone.
@@ -50,10 +53,15 @@ impl Seen {
     fn is_in(self, l: &Layer) -> bool {
         match self {
             Self::Whole(id) => l.id == id,
-            Self::One(spot) => l.paintings().iter().any(|(s, ..)| *s == spot),
+            Self::One(spot) | Self::Alone(spot) => l.cover(spot).is_some(),
         }
     }
 }
+
+/// How a mask is laid on those below it, besides the modes he can choose.
+const OVER: f32 = 4.0;
+/// The kind of a mask that has been made already.
+const READY: f32 = 100.0;
 
 fn yes(b: bool) -> f32 {
     f32::from(u8::from(b))
@@ -166,10 +174,22 @@ impl Engine {
         n
     }
 
-    fn filter(&mut self, e: &mut wgpu::CommandEncoder, f: &Filter, own: &mut [Tex; 2], is_mask: bool, n: u32) {
+    fn filter(
+        &mut self,
+        e: &mut wgpu::CommandEncoder,
+        f: &Filter,
+        own: &mut [Tex; 2],
+        is_mask: bool,
+        solo: Option<Seen>,
+        n: u32,
+    ) {
+        let spot = Spot::Filter(f.id);
+        let cover = self.covered(e, spot, &f.cover, n);
+        self.show_mask(e, spot, cover.as_ref(), solo, n);
         if f.on && f.opacity > 0.0 {
-            self.filter_as(e, f, f.kind.number(), own, is_mask, n);
+            self.filter_as(e, f, f.kind.number(), cover.as_ref(), own, is_mask, n);
         }
+        self.give_back(cover);
     }
 
     /// `kind`: a number of the shader, which has some more that are not on any list.
@@ -178,6 +198,7 @@ impl Engine {
         e: &mut wgpu::CommandEncoder,
         f: &Filter,
         kind: u32,
+        limit: Option<&Tex>,
         own: &mut [Tex; 2],
         is_mask: bool,
         n: u32,
@@ -210,6 +231,7 @@ impl Engine {
                     Give::Picture(&own[1].view),
                     Give::Picture(&maps.normal.view),
                     Give::Picture(&maps.place.view),
+                    Give::Picture(&limit.unwrap_or(&self.white).view),
                 ],
             );
             let old = std::mem::replace(own, to);
@@ -242,24 +264,40 @@ impl Engine {
             return None;
         }
         let first = if c.black { self.black.clone() } else { self.white.clone() };
-        let mut own = [painted.unwrap_or_else(|| self.wide(e, &first, n)), self.black.clone()];
+        let own = painted.unwrap_or_else(|| self.wide(e, &first, n));
+        Some(self.edged(e, own, c, c.invert, 1.0, true, n))
+    }
+
+    /// The edge of a mask moved out and softened, and how dense it is: `none` is where it goes when it is thin.
+    fn edged(
+        &mut self,
+        e: &mut wgpu::CommandEncoder,
+        first: Tex,
+        c: &Cover,
+        invert: bool,
+        none: f32,
+        is_mask: bool,
+        n: u32,
+    ) -> Tex {
+        let mut own = [first, self.black.clone()];
         let step = |values: [f32; 4]| Filter { values, ..Filter::new(FilterKind::Blur) };
-        if c.invert {
-            self.filter_as(e, &step([1.0, 1.0, 0.0, 0.0]), LEVEL, &mut own, true, n);
+        if invert {
+            self.filter_as(e, &step([1.0, 1.0, none, 0.0]), LEVEL, None, &mut own, is_mask, n);
         }
         if c.expand != 0.0 {
-            self.filter_as(e, &step([c.expand * 2.0, 0.0, 0.0, 0.0]), EXPAND, &mut own, true, n);
+            self.filter_as(e, &step([c.expand * 2.0, 0.0, 0.0, 0.0]), EXPAND, None, &mut own, is_mask, n);
         }
         if c.feather > 0.0 {
             // The blur reaches a fifth of its value squared.
             let far = (c.feather * 10.0).sqrt();
-            self.filter_as(e, &step([far, 0.0, 0.0, 0.0]), FilterKind::Blur.number(), &mut own, true, n);
+            self.filter_as(e, &step([far, 0.0, 0.0, 0.0]), FilterKind::Blur.number(), None, &mut own, is_mask, n);
         }
         if c.density < 1.0 {
-            self.filter_as(e, &step([0.0, c.density, 0.0, 0.0]), LEVEL, &mut own, true, n);
+            self.filter_as(e, &step([0.0, c.density, none, 0.0]), LEVEL, None, &mut own, is_mask, n);
         }
-        let [out, _] = own;
-        Some(out)
+        let [out, rest] = own;
+        self.give_back([rest]);
+        out
     }
 
     /// One mask laid over another, and the first turned around if asked for.
@@ -275,67 +313,122 @@ impl Engine {
     }
 
     /// The mask of a layer: all that makes it, and its filters. The master is not in it.
-    fn mask(&mut self, e: &mut wgpu::CommandEncoder, l: &Layer, work: &Work, n: u32) -> Tex {
-        let z = self.ground.as_ref().map_or([-1.0, 1.0], |g| g.z);
+    fn mask(&mut self, e: &mut wgpu::CommandEncoder, l: &Layer, work: &Work, solo: Option<Seen>, n: u32) -> Tex {
         let mut now = self.white.clone();
         let mut is_first = true;
-        for m in l.masks.iter().filter(|m| m.on) {
-            let picture = m
-                .picture
-                .as_deref()
-                .filter(|_| m.kind == MaskKind::Library)
-                .and_then(|p| self.library.pictures(&self.gpu, &self.p.smaller, &self.smooth, p));
-            if m.kind == MaskKind::Library && picture.is_none() {
+        for m in &l.masks {
+            let own = if m.is_painted() { self.hand_made(e, m, n) } else { self.made_from_maps(e, m, work, n) };
+            let spot = Spot::Mask(m.id);
+            let (grey, white) = (self.grey.clone(), self.white.clone());
+            let flat = match &own {
+                Some(own) if m.is_painted() => Some(self.laid(e, &grey, own, OVER, work, n)),
+                None if m.is_painted() => Some(self.wide(e, &grey, n)),
+                _ => own.clone(),
+            };
+            self.show_mask(e, spot, flat.as_ref(), solo, n);
+            if solo == Some(Seen::One(spot)) && m.is_painted() {
+                let flat = own.as_ref().map_or(white.clone(), |own| self.laid(e, &white, own, OVER, work, n));
+                self.keep_solo(e, &flat, n);
+            }
+            if m.is_painted() {
+                self.give_back(flat);
+            }
+            if !m.is_on() {
+                self.give_back(own);
+                continue;
+            }
+            let Some(own) = own else {
                 // The picture is gone. What it held back stays away.
-                if m.mode == MaskMode::Multiply {
+                if m.kind == MaskKind::Library && m.mode == MaskMode::Multiply {
                     now = self.black.clone();
                     is_first = false;
                 }
                 continue;
-            }
-            if is_first && matches!(m.mode, MaskMode::Add | MaskMode::Max) {
+            };
+            let mode = if m.is_painted() { OVER } else { m.mode.number() as f32 };
+            if is_first && !m.is_painted() && matches!(m.mode, MaskMode::Add | MaskMode::Max) {
                 now = self.black.clone();
             }
             is_first = false;
-            let tiles = if m.kind == MaskKind::Library { m.scale * 2.0 } else { m.scale * m.pattern.tiles() };
-            let level = picture.as_ref().map_or(0.0, |p| self.level(&p.color, tiles));
-            let one = [
-                m.amount,
-                m.contrast,
-                m.scale,
-                m.breakup,
-                m.kind.number() as f32,
-                m.seed as f32,
-                m.mode.number() as f32,
-                yes(m.invert),
-                m.part as f32,
-                m.pattern.number() as f32,
-                level,
-                tiles,
-                z[0],
-                z[1],
-                0.0,
-                0.0,
-            ];
-            let work = Work { numbers: work.numbers, under: work.under, pictures: picture };
-            let to = self.spare(n, MASK);
-            // A picture one pixel large reads as zero outside; so it is spread first.
-            let from = self.wide(e, &now, n);
-            let own = [&self.black, &self.black, &self.black];
-            self.layer_pass(e, &self.p.mask_one, &[&to.view], &work, own, &from, &one);
-            self.give_back([from]);
-            now = to;
+            let to = self.laid(e, &now, &own, mode, work, n);
+            self.give_back([std::mem::replace(&mut now, to), own]);
         }
         if l.mask_invert || now.texture.width() == 1 {
-            now = self.both(e, &now, &self.white.clone(), l.mask_invert, work, n);
+            let next = self.both(e, &now, &self.white.clone(), l.mask_invert, work, n);
+            self.give_back([std::mem::replace(&mut now, next)]);
         }
         for f in &l.mask_filters {
             let mut own = [now, self.black.clone()];
-            self.filter(e, f, &mut own, true, n);
+            self.filter(e, f, &mut own, true, solo, n);
             let [next, _] = own;
             now = next;
         }
         now
+    }
+
+    /// One mask laid on what is below it.
+    fn laid(&mut self, e: &mut wgpu::CommandEncoder, under: &Tex, own: &Tex, mode: f32, work: &Work, n: u32) -> Tex {
+        let from = self.wide(e, under, n);
+        let to = self.spare(n, MASK);
+        let mut one = [0.0; 16];
+        (one[4], one[6]) = (READY, mode);
+        self.layer_pass(e, &self.p.mask_one, &[&to.view], work, [own, &self.black, &self.black], &from, &one);
+        if under.texture.width() == 1 {
+            self.give_back([from]);
+        }
+        to
+    }
+
+    /// What is painted in the list, with its own cover. None: nothing is.
+    fn hand_made(&mut self, e: &mut wgpu::CommandEncoder, m: &Mask, n: u32) -> Option<Tex> {
+        let painted = self.painted_on(Spot::Mask(m.id))?.clone();
+        // He may paint on this picture still, so another is given on.
+        let first = self.spare(n, CONTENT[0]);
+        self.gpu.copy(e, &painted, &first);
+        Some(self.edged(e, first, &m.cover, m.is_inverted(), 0.0, false, n))
+    }
+
+    /// A smart mask alone. None: its picture is gone.
+    fn made_from_maps(&mut self, e: &mut wgpu::CommandEncoder, m: &Mask, work: &Work, n: u32) -> Option<Tex> {
+        let z = self.ground.as_ref().map_or([-1.0, 1.0], |g| g.z);
+        let picture = m
+            .picture
+            .as_deref()
+            .filter(|_| m.kind == MaskKind::Library)
+            .and_then(|p| self.library.pictures(&self.gpu, &self.p.smaller, &self.smooth, p));
+        if m.kind == MaskKind::Library && picture.is_none() {
+            return None;
+        }
+        let tiles = if m.kind == MaskKind::Library { m.scale * 2.0 } else { m.scale * m.pattern.tiles() };
+        let level = picture.as_ref().map_or(0.0, |p| self.level(&p.color, tiles));
+        let one = [
+            m.amount,
+            m.contrast,
+            m.scale,
+            m.breakup,
+            m.kind.number() as f32,
+            m.seed as f32,
+            MaskMode::Multiply.number() as f32,
+            yes(m.is_inverted()),
+            m.part as f32,
+            m.pattern.number() as f32,
+            level,
+            tiles,
+            z[0],
+            z[1],
+            0.0,
+            0.0,
+        ];
+        let work = Work { numbers: work.numbers, under: work.under, pictures: picture };
+        let to = self.spare(n, MASK);
+        // A picture one pixel large reads as zero outside; so it is spread first.
+        let from = self.wide(e, &self.white.clone(), n);
+        let own = [&self.black, &self.black, &self.black];
+        self.layer_pass(e, &self.p.mask_one, &[&to.view], &work, own, &from, &one);
+        self.give_back([from]);
+        // A thin mask is one that does less.
+        let none = if m.mode == MaskMode::Multiply { 1.0 } else { 0.0 };
+        Some(self.edged(e, to, &m.cover, false, none, true, n))
     }
 
     /// One value over a whole picture.
@@ -343,7 +436,7 @@ impl Engine {
         if t.texture.width() > 1 {
             return t.clone();
         }
-        let value = f64::from(yes(t.texture == self.white.texture));
+        let value = if t.texture == self.grey.texture { 0.5 } else { f64::from(yes(t.texture == self.white.texture)) };
         let to = self.spare(n, MASK);
         drop(crate::gpu::target(e, &[&to.view], Some(wgpu::Color { r: value, g: value, b: value, a: value }), None));
         to
@@ -410,7 +503,7 @@ impl Engine {
             let numbers = self.numbers(l, pictures.as_deref(), false);
             let under = now_three.clone();
             let work = Work { numbers, under: &under, pictures };
-            let mut mask = self.mask(&mut e, l, &work, n);
+            let mut mask = self.mask(&mut e, l, &work, solo, n);
             let master = self.covered(&mut e, Spot::Master(l.id), &l.master, n);
             self.show_mask(&mut e, Spot::Master(l.id), master.as_ref(), solo, n);
             if let Some(master) = master {
@@ -433,7 +526,7 @@ impl Engine {
             }
             let mut own = [a, b];
             for f in &l.filters {
-                self.filter(&mut e, f, &mut own, false, n);
+                self.filter(&mut e, f, &mut own, false, solo, n);
             }
             let [a, b] = own;
             let next = self.three(n);
@@ -480,7 +573,7 @@ impl Engine {
         self.stack.last_solo = solo;
         self.stack.is_made = true;
         self.stack.made += 1;
-        let all: Vec<Spot> = layers.iter().flat_map(|l| l.paintings()).map(|(spot, ..)| spot).collect();
+        let all: Vec<Spot> = layers.iter().flat_map(|l| l.covers()).map(|(spot, _)| spot).collect();
         self.stack.thumbs.retain(|spot, _| all.contains(spot));
     }
 
@@ -492,7 +585,7 @@ impl Engine {
         if let Some(t) = self.stack.thumbs.get(&spot) {
             self.small(e, &mask, t);
         }
-        if solo == Some(Seen::One(spot)) {
+        if solo == Some(Seen::One(spot)) || solo == Some(Seen::Alone(spot)) {
             self.keep_solo(e, &mask, n);
         }
     }
@@ -511,7 +604,7 @@ impl Engine {
         }
         let mut own = [mask.clone(), self.black.clone()];
         let same = Filter { values: [0.0, 1.0, 0.0, 0.0], ..Filter::new(FilterKind::Blur) };
-        self.filter_as(e, &same, LEVEL, &mut own, true, n);
+        self.filter_as(e, &same, LEVEL, None, &mut own, true, n);
         let [out, _] = own;
         out
     }

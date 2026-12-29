@@ -156,7 +156,7 @@ impl App {
             && let Some(was) = l.decal.clone()
         {
             if self.chosen.layer != Some(l.id) {
-                (self.chosen.layer, self.chosen.open) = (Some(l.id), [None; 3]);
+                self.choose_layer(Some(l.id));
             }
             self.hold = Hold::Decal(Held { layer: l.id, was, grab: Grab::Move, from: at, by_key: false });
         }

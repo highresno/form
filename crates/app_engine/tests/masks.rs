@@ -68,7 +68,7 @@ fn the_master_hides_shows_and_follows_its_values() {
     assert!(b.red() < 0.02, "black hides all");
     b.master().density = 0.5;
     assert!((b.red() - 0.5).abs() < 0.03, "half as dense");
-    b.master().clear();
+    *b.master() = Cover::default();
     let (black, white) = (b.stroke(0.0, 0.3), b.stroke(1.0, 0.3));
     b.master().strokes.push(black);
     let hidden = 1.0 - b.red();
@@ -100,4 +100,66 @@ fn one_mask_can_be_seen_alone() {
     let seen = Some(Seen::One(Spot::Master(id)));
     while b.engine.update(&b.project, None, seen) {}
     assert!(b.engine.thumb(Spot::Master(id)).is_some());
+}
+
+#[test]
+fn a_painted_mask_in_the_list_adds_and_takes_away() {
+    let Some(mut b) = bench() else { return };
+    let part = |b: &mut Bench, masks: Vec<Mask>| {
+        b.project.layers[0].masks = masks.into_iter().zip(100..).map(|(m, id)| Mask { id, ..m }).collect();
+        b.red()
+    };
+    let (black, white) = (b.stroke(0.0, 0.3), b.stroke(1.0, 0.3));
+    let painted = |s: &[&Arc<Stroke>]| {
+        let mut m = Mask::painted();
+        m.cover.strokes = s.iter().map(|s| (*s).clone()).collect();
+        m
+    };
+    let mut nothing = Mask::painted();
+    nothing.cover.fill(true);
+    assert!(part(&mut b, vec![nothing.clone()]) < 0.02, "black hides all");
+    let shown = part(&mut b, vec![nothing.clone(), painted(&[&white])]);
+    assert!(shown > 0.02 && shown < 0.98, "white adds a part: {shown}");
+    let hidden = 1.0 - part(&mut b, vec![painted(&[&black])]);
+    assert!((hidden - shown).abs() < 0.02, "black takes the same away: {hidden} {shown}");
+    assert!(part(&mut b, vec![painted(&[&white]), nothing.clone()]) < 0.02, "the upper one wins");
+    let erase = Arc::new(Stroke { erase: true, ..(*white).clone() });
+    assert!(part(&mut b, vec![painted(&[&black, &erase])]) > 0.97, "erased, it is see-through again");
+    let mut half = painted(&[&white]);
+    half.cover.density = 0.5;
+    let half = part(&mut b, vec![nothing.clone(), half]);
+    assert!((half - shown / 2.0).abs() < 0.02, "half as dense");
+    let mut large = painted(&[&white]);
+    large.cover.expand = 0.03;
+    assert!(part(&mut b, vec![nothing.clone(), large]) > shown + 0.01, "its edge moved out");
+    let mut turned = painted(&[&white]);
+    turned.cover.invert = true;
+    assert!((1.0 - part(&mut b, vec![turned]) - shown).abs() < 0.02, "turned around");
+    // A smart mask below keeps what the painted one leaves alone.
+    let noise = Mask { kind: MaskKind::Noise, ..Mask::default() };
+    let alone = part(&mut b, vec![noise.clone()]);
+    let both = part(&mut b, vec![noise.clone(), painted(&[&white])]);
+    assert!(both > alone + 0.01, "{alone} {both}");
+    let thin = Mask { cover: Cover { density: 0.0, ..Cover::default() }, ..noise };
+    assert!(part(&mut b, vec![thin]) > 0.98, "a smart mask with no density hides nothing");
+}
+
+#[test]
+fn a_filter_works_where_its_mask_is_white() {
+    let Some(mut b) = bench() else { return };
+    let levels = |cover: Cover| {
+        let mut f = Filter { id: 200, cover, ..Filter::new(FilterKind::Contrast) };
+        f.values = [0.0, 1.0, 0.0, 0.0];
+        f
+    };
+    b.project.layers[0].filters = vec![levels(Cover::default())];
+    assert!(b.red() < 0.05, "all of it is lighter");
+    let mut cover = Cover::default();
+    cover.fill(true);
+    b.project.layers[0].filters = vec![levels(cover.clone())];
+    assert!(b.red() > 0.98, "black: nothing happens");
+    cover.strokes = vec![b.stroke(1.0, 0.3)];
+    b.project.layers[0].filters = vec![levels(cover)];
+    let red = b.red();
+    assert!(red > 0.02 && red < 0.98, "only where it is painted: {red}");
 }

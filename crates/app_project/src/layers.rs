@@ -31,6 +31,8 @@ kinds! {
     MaskKind {
         EdgeWear = "edge_wear", Dust = "dust", Cavity = "cavity", Scratches = "scratches", Runs = "runs", Spots = "spots",
         Ground = "ground", Smudges = "smudges", Noise = "noise", Part = "part", Pattern = "pattern", Library = "library",
+        // Painted by hand. It adds where it is white, takes away where it is black, and leaves the rest alone.
+        Painted = "painted",
     }
 }
 kinds! {
@@ -134,8 +136,12 @@ impl FilterKind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Filter {
+    /// Its own in the whole project, as for layers and masks. 0 until it is put in.
+    pub id: u64,
     pub kind: FilterKind,
     pub on: bool,
+    /// Where it works.
+    pub cover: Cover,
     pub opacity: f32,
     pub values: [f32; 4],
     pub colors: [[f32; 3]; 3],
@@ -147,7 +153,7 @@ impl Filter {
         let mut values = [0.0; 4];
         kind.values().iter().zip(&mut values).for_each(|(v, own)| *own = v.start);
         let colors = [[0.05, 0.04, 0.05], [0.55, 0.3, 0.16], [0.95, 0.88, 0.74]];
-        Self { kind, on: true, opacity: 1.0, values, colors, seed: 1 }
+        Self { id: 0, kind, on: true, cover: Cover::default(), opacity: 1.0, values, colors, seed: 1 }
     }
 }
 
@@ -160,6 +166,7 @@ impl Default for Filter {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Mask {
+    pub id: u64,
     pub kind: MaskKind,
     pub on: bool,
     pub amount: f32,
@@ -174,11 +181,32 @@ pub struct Mask {
     pub pattern: PatternKind,
     /// A picture from the library, for `Library`.
     pub picture: Option<String>,
+    /// What all masks have in common, and the strokes if it is painted.
+    pub cover: Cover,
+}
+
+impl Mask {
+    pub fn painted() -> Self {
+        Self { kind: MaskKind::Painted, cover: Cover::see_through(), ..Self::default() }
+    }
+
+    pub fn is_painted(&self) -> bool {
+        self.kind == MaskKind::Painted
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.on && self.cover.on
+    }
+
+    pub fn is_inverted(&self) -> bool {
+        self.invert != self.cover.invert
+    }
 }
 
 impl Default for Mask {
     fn default() -> Self {
         Self {
+            id: 0,
             kind: MaskKind::EdgeWear,
             on: true,
             amount: 0.5,
@@ -191,6 +219,7 @@ impl Default for Mask {
             part: 0,
             pattern: PatternKind::Cells,
             picture: None,
+            cover: Cover::default(),
         }
     }
 }
@@ -318,6 +347,8 @@ pub struct Cover {
     pub on: bool,
     /// It begins black, not white.
     pub black: bool,
+    /// It begins see-through instead, so that what is below it counts where nothing is painted.
+    pub clear: bool,
     /// Each lays the grey in its colour on what was there.
     pub strokes: Vec<Arc<Stroke>>,
     pub invert: bool,
@@ -330,11 +361,45 @@ pub struct Cover {
 
 impl Default for Cover {
     fn default() -> Self {
-        Self { on: true, black: false, strokes: Vec::new(), invert: false, density: 1.0, feather: 0.0, expand: 0.0 }
+        Self {
+            on: true,
+            black: false,
+            clear: false,
+            strokes: Vec::new(),
+            invert: false,
+            density: 1.0,
+            feather: 0.0,
+            expand: 0.0,
+        }
     }
 }
 
+/// What a painted picture is before the first stroke.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Base {
+    Clear,
+    White,
+    Black,
+}
+
 impl Cover {
+    pub fn see_through() -> Self {
+        Self { clear: true, ..Self::default() }
+    }
+
+    pub fn base(&self) -> Base {
+        match (self.clear, self.black) {
+            (true, _) => Base::Clear,
+            (_, true) => Base::Black,
+            _ => Base::White,
+        }
+    }
+
+    /// Its edge is neither moved nor softened, and it is as dense as can be.
+    pub fn is_plain(&self) -> bool {
+        self.expand == 0.0 && self.feather <= 0.0 && self.density >= 1.0
+    }
+
     /// Nothing is hidden by it.
     pub fn is_white(&self) -> bool {
         !self.on || self.density <= 0.0 || self.strokes.is_empty() && self.black == self.invert
@@ -342,12 +407,7 @@ impl Cover {
 
     pub fn fill(&mut self, black: bool) {
         self.strokes.clear();
-        (self.black, self.invert) = (black, false);
-    }
-
-    /// As new, with nothing painted and nothing set.
-    pub fn clear(&mut self) {
-        *self = Self::default();
+        (self.black, self.clear, self.invert) = (black, false, false);
     }
 }
 
@@ -356,6 +416,10 @@ impl Cover {
 pub enum Spot {
     Content(u64),
     Master(u64),
+    /// A mask in the list of a layer.
+    Mask(u64),
+    /// What says where a filter works.
+    Filter(u64),
 }
 
 impl Spot {
@@ -364,8 +428,8 @@ impl Spot {
     }
 }
 
-/// What has been painted on one spot, and whether it began black.
-pub type Painting<'a> = (Spot, &'a [Arc<Stroke>], bool);
+/// What has been painted on one spot, and what was there before.
+pub type Painting<'a> = (Spot, &'a [Arc<Stroke>], Base);
 
 impl Default for Layer {
     fn default() -> Self {
@@ -429,24 +493,103 @@ impl Layer {
     }
 
     pub fn paintings(&self) -> Vec<Painting<'_>> {
-        vec![
-            (Spot::Content(self.id), &self.strokes, false),
-            (Spot::Master(self.id), &self.master.strokes, self.master.black),
-        ]
+        let painted = |id| self.mask(id).is_some_and(Mask::is_painted);
+        // White alone hides nothing, but in the list it covers what is below.
+        let covers = self.covers().filter(|(spot, c)| match spot {
+            Spot::Mask(id) => painted(*id),
+            _ => !c.strokes.is_empty() || c.black,
+        });
+        std::iter::once((Spot::Content(self.id), self.strokes.as_slice(), Base::Clear))
+            .chain(covers.map(|(spot, c)| (spot, c.strokes.as_slice(), c.base())))
+            .collect()
+    }
+
+    /// The master, and what every mask and filter has.
+    pub fn covers(&self) -> impl Iterator<Item = (Spot, &Cover)> {
+        let filters = self.filters.iter().chain(&self.mask_filters);
+        std::iter::once((Spot::Master(self.id), &self.master))
+            .chain(self.masks.iter().map(|m| (Spot::Mask(m.id), &m.cover)))
+            .chain(filters.map(|f| (Spot::Filter(f.id), &f.cover)))
     }
 
     pub fn cover(&self, spot: Spot) -> Option<&Cover> {
-        match spot {
-            Spot::Master(id) if id == self.id => Some(&self.master),
-            _ => None,
-        }
+        self.covers().find(|(s, _)| *s == spot).map(|(_, c)| c)
     }
 
     pub fn cover_mut(&mut self, spot: Spot) -> Option<&mut Cover> {
         match spot {
-            Spot::Master(id) if id == self.id => Some(&mut self.master),
-            _ => None,
+            Spot::Master(id) => (id == self.id).then_some(&mut self.master),
+            Spot::Mask(id) => self.mask_mut(id).map(|m| &mut m.cover),
+            Spot::Filter(id) => self.filter_mut(id).map(|f| &mut f.cover),
+            Spot::Content(_) => None,
         }
+    }
+
+    /// What a mask is when nothing is painted or set.
+    pub fn fresh(&self, spot: Spot) -> Cover {
+        match spot {
+            Spot::Mask(id) if self.mask(id).is_some_and(Mask::is_painted) => Cover::see_through(),
+            _ => Cover::default(),
+        }
+    }
+
+    pub fn mask(&self, id: u64) -> Option<&Mask> {
+        self.masks.iter().find(|m| m.id == id)
+    }
+
+    pub fn mask_mut(&mut self, id: u64) -> Option<&mut Mask> {
+        self.masks.iter_mut().find(|m| m.id == id)
+    }
+
+    pub fn filter(&self, id: u64) -> Option<&Filter> {
+        self.filters.iter().chain(&self.mask_filters).find(|f| f.id == id)
+    }
+
+    pub fn filter_mut(&mut self, id: u64) -> Option<&mut Filter> {
+        self.filters.iter_mut().chain(&mut self.mask_filters).find(|f| f.id == id)
+    }
+
+    pub fn is_on(&self, spot: Spot) -> bool {
+        match spot {
+            Spot::Content(_) => self.on,
+            Spot::Mask(id) => self.mask(id).is_some_and(Mask::is_on),
+            _ => self.cover(spot).is_some_and(|c| c.on),
+        }
+    }
+
+    pub fn is_inverted(&self, spot: Spot) -> bool {
+        match spot {
+            Spot::Mask(id) => self.mask(id).is_some_and(Mask::is_inverted),
+            _ => self.cover(spot).is_some_and(|c| c.invert),
+        }
+    }
+
+    /// Turns a mask on or off.
+    pub fn switch(&mut self, spot: Spot) {
+        let on = !self.is_on(spot);
+        if let Spot::Mask(id) = spot
+            && let Some(m) = self.mask_mut(id)
+        {
+            m.on = on;
+        }
+        self.cover_mut(spot).into_iter().for_each(|c| c.on = on);
+    }
+
+    /// Whether a mask or a filter with that number is in it.
+    pub fn has(&self, id: u64) -> bool {
+        self.mask(id).is_some() || self.filter(id).is_some()
+    }
+
+    pub fn remove(&mut self, id: u64) {
+        self.masks.retain(|m| m.id != id);
+        self.filters.retain(|f| f.id != id);
+        self.mask_filters.retain(|f| f.id != id);
+    }
+
+    /// The numbers of all that is in it.
+    pub(crate) fn ids(&mut self) -> impl Iterator<Item = &mut u64> {
+        let filters = self.filters.iter_mut().chain(&mut self.mask_filters);
+        self.masks.iter_mut().map(|m| &mut m.id).chain(filters.map(|f| &mut f.id))
     }
 
     /// In the first format the strokes on the mask lay among the others, and only hid or showed again.
