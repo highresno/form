@@ -249,7 +249,7 @@ mod tests {
         s.find_corners(0.1);
         assert_eq!(s.fault(), None);
         let bend = Bend::new(&s, 1);
-        let field = grow(&s, &bend, &[], 0.3);
+        let field = grow(&s, &bend, &bend, 0.3, &[], 0.3);
         assert_eq!(field.odd_points(&s).iter().filter(|o| **o).count(), 0);
         for f in 0..s.f.len() {
             let up = field.axis(f, 0).z.abs();

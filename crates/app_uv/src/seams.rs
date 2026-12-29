@@ -59,7 +59,9 @@ pub fn cut_up(mesh: &QuadMesh, edges: &Edges, settings: &Settings) -> Cut {
         }
     }
     held.iter().for_each(|(&e, &cut)| is_seam[e as usize] = cut);
+    let on_line = lines_from_odd(mesh, edges);
     let may_cut = |e: u32| held.get(&e) != Some(&false);
+    close_gaps(edges, &mut is_seam, &held, &normal);
     join_crumbs(mesh, edges, &mut is_seam, &held, &normal);
     let mut todo = charts_of(mesh, edges, &is_seam);
     // What was cut out of a long closed piece, by one of its quads.
@@ -86,7 +88,12 @@ pub fn cut_up(mesh: &QuadMesh, edges: &Edges, settings: &Settings) -> Cut {
             // A bent tube may stretch more: one straight strip is worth it.
             let is_tube =
                 tube.as_ref().is_some_and(|t| t.len() == faces.len()) || faces.iter().any(|f| rods.contains(f));
-            let good = good(if is_tube { settings.stretch.max(0.3) } else { settings.stretch });
+            // And a few quads by themselves are not worth cutting up further.
+            let good = good(match (is_tube, faces.len() < 9) {
+                (_, true) => settings.stretch.max(0.5),
+                (true, _) => settings.stretch.max(0.3),
+                _ => settings.stretch,
+            });
             // One that is closed all around opens up in rags, so it is always taken apart.
             let is_closed = !faces
                 .iter()
@@ -106,7 +113,7 @@ pub fn cut_up(mesh: &QuadMesh, edges: &Edges, settings: &Settings) -> Cut {
                 parts.push(tube);
                 parts
             } else {
-                split(mesh, edges, &faces, &normal, |e| may_cut(e))
+                split(mesh, edges, &faces, &normal, &on_line, |e| may_cut(e))
             };
             if parts.len() < 2 {
                 cuts.iter().filter(|e| !lies_together(mesh, edges, &faces, laid.as_ref(), **e)).for_each(|&e| {
@@ -140,6 +147,7 @@ pub fn cut_up(mesh: &QuadMesh, edges: &Edges, settings: &Settings) -> Cut {
         let laid = lay_flat(mesh, edges, &faces, |e| is_seam[e as usize]).unwrap_or_else(|| Laid::empty(faces.len()));
         done.push((faces, laid));
     }
+    give_away_crumbs(mesh, edges, &mut is_seam, &held, &normal, &mut done);
     // A strip longer than the square is wide would make everything small.
     let area: f32 = (0..mesh.faces.len()).map(|f| mesh.area_normal(f).length() / 2.0).sum();
     let most = area.sqrt() * 1.05;
@@ -160,13 +168,18 @@ pub fn cut_up(mesh: &QuadMesh, edges: &Edges, settings: &Settings) -> Cut {
             .iter()
             .map(|p| p.dot(along))
             .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), x| (a.min(x), b.max(x)));
-        let count = ((high - low) / most).ceil().max(1.0) as usize;
+        let wide = middles.iter().map(|p| (*p - middle).perp_dot(along).abs()).fold(0.0, f32::max) * 2.0;
+        let is_strip = wide < (high - low) * 0.4;
+        let count = if is_strip { ((high - low) / most).ceil().max(1.0) as usize } else { 1 };
         if count < 2 || !settings.marks.is_empty() && faces.len() < 4 {
             cut.push((faces, laid));
             continue;
         }
         let side = |p: &Vec2| (((p.dot(along) - low) / (high - low) * count as f32) as usize).min(count - 1);
         let own: HashMap<u32, usize> = faces.iter().zip(&middles).map(|(f, p)| (*f, side(p))).collect();
+        let goals: Vec<f32> = (1..count).map(|i| low + (high - low) * i as f32 / count as f32).collect();
+        let how_far: HashMap<u32, f32> = faces.iter().zip(&middles).map(|(f, p)| (*f, p.dot(along))).collect();
+        let own = across(mesh, edges, &is_seam, &how_far, &goals, (high - low) * 0.12).unwrap_or(own);
         let at: HashMap<u32, [Vec2; 4]> = faces.iter().copied().zip(laid.at.iter().copied()).collect();
         for part in pieces(&faces, edges, |e, f, g| own[&f] == own[&g] && !is_seam[e as usize]) {
             let laid = Laid { at: part.iter().map(|f| at[f]).collect(), ..laid };
@@ -181,6 +194,128 @@ pub fn cut_up(mesh: &QuadMesh, edges: &Edges, settings: &Settings) -> Cut {
     }
     let (charts, flat) = cut.into_iter().map(|(f, l)| (f, l.at)).unzip();
     (is_seam, charts, flat)
+}
+
+/// An edge that turns a little less than those before and after it on the same line is a seam as well.
+fn close_gaps(edges: &Edges, is_seam: &mut [bool], held: &HashMap<u32, bool>, normal: &[Vec3]) {
+    let mut around: HashMap<u32, Vec<u32>> = HashMap::new();
+    for e in (0..is_seam.len() as u32).filter(|e| is_seam[*e as usize]) {
+        edges.ends[e as usize].iter().for_each(|&v| around.entry(v).or_default().push(e));
+    }
+    let gaps: Vec<usize> = (0..is_seam.len())
+        .filter(|&e| {
+            let own = edges.faces[e];
+            let goes_on = |v: &u32| {
+                let near = around.get(v).into_iter().flatten();
+                near.into_iter().any(|&o| !edges.faces[o as usize].iter().any(|f| *f != NONE && own.contains(f)))
+            };
+            !is_seam[e]
+                && !held.contains_key(&(e as u32))
+                && normal[own[0] as usize].dot(normal[own[1] as usize]) < 0.85
+                && edges.ends[e].iter().all(goes_on)
+        })
+        .collect();
+    gaps.into_iter().for_each(|e| is_seam[e] = true);
+}
+
+/// Islands of a few quads grow together with a neighbour when that still lies flat.
+fn give_away_crumbs(
+    mesh: &QuadMesh,
+    edges: &Edges,
+    is_seam: &mut [bool],
+    held: &HashMap<u32, bool>,
+    normal: &[Vec3],
+    done: &mut Vec<(Vec<u32>, Laid)>,
+) {
+    let mut own: HashMap<u32, usize> =
+        done.iter().enumerate().flat_map(|(i, d)| d.0.iter().map(move |f| (*f, i))).collect();
+    let mut small: Vec<usize> = (0..done.len()).filter(|&i| done[i].0.len() < 6).collect();
+    small.sort_by_key(|&i| done[i].0.len());
+    for i in small {
+        let mut ways: HashMap<usize, (f32, Vec<u32>)> = HashMap::new();
+        for &e in done[i].0.iter().flat_map(|&f| &edges.of_face[f as usize]).filter(|e| **e != NONE) {
+            let [f, g] = edges.faces[e as usize];
+            if g == NONE || held.get(&e) == Some(&true) || own[&f] == own[&g] {
+                continue;
+            }
+            let to = if own[&f] == i { own[&g] } else { own[&f] };
+            let turn = normal[f as usize].dot(normal[g as usize]);
+            let way = ways.entry(to).or_insert((0.0, Vec::new()));
+            way.0 += turn;
+            way.1.push(e);
+        }
+        let mut ways: Vec<(usize, (f32, Vec<u32>))> = ways.into_iter().collect();
+        ways.sort_by(|a, b| b.1.0.total_cmp(&a.1.0).then(a.0.cmp(&b.0)));
+        for (to, (_, mut over)) in ways {
+            let faces: Vec<u32> = done[to].0.iter().chain(&done[i].0).copied().collect();
+            // All of the border between them, or else only the flattest edge.
+            over.sort_by(|a, b| {
+                let turn = |e: &u32| {
+                    let [f, g] = edges.faces[*e as usize];
+                    normal[f as usize].dot(normal[g as usize])
+                };
+                turn(b).total_cmp(&turn(a))
+            });
+            let most = done[to].1.stretch.max(0.25);
+            let fits = [over.len(), 1].into_iter().find_map(|n| {
+                let open = &over[..n];
+                let laid = lay_flat(mesh, edges, &faces, |e| is_seam[e as usize] && !open.contains(&e))?;
+                (laid.flips == 0 && laid.stretch <= most).then_some((n, laid))
+            });
+            if let Some((n, laid)) = fits {
+                over[..n].iter().for_each(|&e| is_seam[e as usize] = false);
+                done[i].0.iter().for_each(|&f| {
+                    own.insert(f, to);
+                });
+                done[to] = (faces, laid);
+                done[i].0.clear();
+                break;
+            }
+        }
+    }
+    done.retain(|d| !d.0.is_empty());
+}
+
+/// Cuts a piece along whole lines of edges near these places. The number of the part for every face.
+fn across(
+    mesh: &QuadMesh,
+    edges: &Edges,
+    is_seam: &[bool],
+    how_far: &HashMap<u32, f32>,
+    goals: &[f32],
+    room: f32,
+) -> Option<HashMap<u32, usize>> {
+    let faces: Vec<u32> = how_far.keys().copied().collect();
+    let place = |e: u32| {
+        let [a, b] = edges.faces[e as usize];
+        Some((how_far.get(&a)? + how_far.get(&b)?) / 2.0)
+    };
+    let mut all: Vec<u32> = faces.iter().flat_map(|f| edges.of_face[*f as usize]).filter(|e| *e != NONE).collect();
+    all.sort_unstable();
+    all.dedup();
+    let mut cut: HashSet<u32> = HashSet::new();
+    for &goal in goals {
+        let mut tried: HashSet<u32> = HashSet::new();
+        let mut best: Option<(f32, Vec<u32>)> = None;
+        for &e in &all {
+            if is_seam[e as usize] || tried.contains(&e) || place(e).is_none_or(|p| (p - goal).abs() > room) {
+                continue;
+            }
+            let line: Vec<u32> = line_or_as_far(mesh, edges, e).into_iter().filter(|e| place(*e).is_some()).collect();
+            tried.extend(&line);
+            let off = line.iter().filter_map(|e| place(*e)).map(|p| (p - goal).abs()).fold(0.0, f32::max);
+            if off < room * 2.0 && best.as_ref().is_none_or(|b| off < b.0) {
+                let cuts: HashSet<u32> = line.iter().copied().collect();
+                let parts = pieces(&faces, edges, |e, _, _| !is_seam[e as usize] && !cuts.contains(&e));
+                if parts.len() == 2 && parts.iter().all(|p| p.len() * 5 * goals.len() > faces.len()) {
+                    best = Some((off, line));
+                }
+            }
+        }
+        cut.extend(best?.1);
+    }
+    let parts = pieces(&faces, edges, |e, _, _| !is_seam[e as usize] && !cut.contains(&e));
+    Some(parts.iter().enumerate().flat_map(|(i, p)| p.iter().map(move |f| (*f, i))).collect())
 }
 
 /// A cut that did not need to open is no seam.
@@ -360,35 +495,39 @@ fn join_rims(mesh: &QuadMesh, edges: &Edges, faces: &[u32], is_seam: &[bool]) ->
     let mut out = HashSet::new();
     let mut joined: HashSet<usize> = HashSet::from([0]);
     while joined.len() < count {
-        let mut best: HashMap<u32, (f32, u32)> = HashMap::new();
+        // By the point and the edge it was reached over, since going straight on is worth something.
+        let mut best: HashMap<(u32, u32), (f32, u32)> = HashMap::new();
         let mut open = std::collections::BinaryHeap::new();
         let key = |far: f32| std::cmp::Reverse((far * 1e6) as u64);
         let mut from: Vec<u32> = group.iter().filter(|(_, g)| joined.contains(g)).map(|(v, _)| *v).collect();
         from.sort_unstable();
         for v in from {
-            best.insert(v, (0.0, NONE));
-            open.push((key(0.0), v));
+            best.insert((v, NONE), (0.0, NONE));
+            open.push((key(0.0), (v, NONE)));
         }
         let mut found = None;
-        while let Some((_, v)) = open.pop() {
+        while let Some((_, (v, came))) = open.pop() {
             if group.get(&v).is_some_and(|g| !joined.contains(g)) {
-                found = Some(v);
+                found = Some((v, came));
                 break;
             }
-            let far = best[&v].0;
+            let far = best[&(v, came)].0;
             for &(o, e) in near.get(&v).into_iter().flatten() {
-                let next = far + length(e);
-                if best.get(&o).is_none_or(|b| next < b.0) {
-                    best.insert(o, (next, e));
-                    open.push((key(next), o));
+                let turns = came != NONE
+                    && edges.faces[came as usize].iter().any(|f| *f != NONE && edges.faces[e as usize].contains(f));
+                let next = far + length(e) * if turns { 3.0 } else { 1.0 };
+                if e != came && best.get(&(o, e)).is_none_or(|b| next < b.0) {
+                    best.insert((o, e), (next, came));
+                    open.push((key(next), (o, e)));
                 }
             }
         }
-        let end = found?;
+        let (end, last) = found?;
         joined.insert(*group.get(&end)?);
-        let mut now = end;
-        while best[&now].1 != NONE {
-            let e = best[&now].1;
+        let (mut now, mut came) = (end, last);
+        while came != NONE {
+            let e = came;
+            came = best[&(now, e)].1;
             out.insert(e);
             let [a, b] = edges.ends[e as usize];
             // What is cut now is a rim too.
@@ -399,14 +538,56 @@ fn join_rims(mesh: &QuadMesh, edges: &Edges, faces: &[u32], is_seam: &[bool]) ->
     Some(out)
 }
 
+/// The edges on the lines that go straight on from every point where not four quads meet.
+fn lines_from_odd(mesh: &QuadMesh, edges: &Edges) -> Vec<bool> {
+    let mut around: Vec<Vec<u32>> = vec![Vec::new(); mesh.points.len()];
+    let mut is_rim = vec![false; mesh.points.len()];
+    for (e, ends) in edges.ends.iter().enumerate() {
+        for &v in ends {
+            around[v as usize].push(e as u32);
+            is_rim[v as usize] |= edges.faces[e][1] == NONE;
+        }
+    }
+    let mut out = vec![false; edges.ends.len()];
+    for v in (0..mesh.points.len()).filter(|&v| around[v].len() != if is_rim[v] { 3 } else { 4 }) {
+        for &first in &around[v] {
+            let (mut edge, mut at) = (first, v as u32);
+            for _ in 0..edges.ends.len() {
+                out[edge as usize] = true;
+                let [a, b] = edges.ends[edge as usize];
+                at = if a == at { b } else { a };
+                if is_rim[at as usize] || around[at as usize].len() != 4 {
+                    break;
+                }
+                let own = edges.faces[edge as usize];
+                let next =
+                    around[at as usize].iter().find(|&&n| !edges.faces[n as usize].iter().any(|f| own.contains(f)));
+                let Some(&next) = next else { break };
+                edge = next;
+            }
+        }
+    }
+    out
+}
+
 /// Two or more pieces that each look more one way.
 fn split(
     mesh: &QuadMesh,
     edges: &Edges,
     faces: &[u32],
     normal: &[Vec3],
+    on_line: &[bool],
     may_cut: impl Fn(u32) -> bool,
 ) -> Vec<Vec<u32>> {
+    let bends = |patch: &Vec<u32>| {
+        let mean = patch.iter().map(|&f| normal[f as usize]).sum::<Vec3>().normalize_or_zero();
+        patch.iter().any(|&f| normal[f as usize].dot(mean) < 0.4)
+    };
+    let patches: Vec<HashSet<u32>> = pieces(faces, edges, |e, _, _| !on_line[e as usize])
+        .into_iter()
+        .filter(|p| p.len() > 1 && !bends(p))
+        .map(|p| p.into_iter().collect())
+        .collect();
     let axes = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z];
     let sorted = |centers: &[Vec3]| -> Vec<Vec<u32>> {
         let nearest =
@@ -429,6 +610,29 @@ fn split(
                 }
                 let best = (0..votes.len()).max_by(|a, b| votes[*a].total_cmp(&votes[*b])).unwrap_or(0);
                 own.insert(f, best);
+            }
+        }
+        // Whole patches go together, so that the seams follow the lines of the quads.
+        for _ in 0..8 {
+            let before = own.clone();
+            for patch in &patches {
+                let mut votes = vec![0.0f32; centers.len()];
+                for &f in patch {
+                    for (k, c) in centers.iter().enumerate() {
+                        votes[k] += normal[f as usize].dot(*c) * 3.0;
+                    }
+                    for &e in edges.of_face[f as usize].iter().filter(|e| **e != NONE) {
+                        let [a, b] = edges.faces[e as usize];
+                        let g = if a == f { b } else { a };
+                        if let Some(&k) = before.get(&g).filter(|_| !patch.contains(&g)) {
+                            votes[k] += if may_cut(e) { 0.7 } else { 100.0 };
+                        }
+                    }
+                }
+                let best = (0..votes.len()).max_by(|a, b| votes[*a].total_cmp(&votes[*b])).unwrap_or(0);
+                patch.iter().for_each(|&f| {
+                    own.insert(f, best);
+                });
             }
         }
         pieces(faces, edges, |e, f, g| own[&f] == own[&g] || !may_cut(e))
@@ -465,7 +669,7 @@ fn split(
         }
     }
     // Crumbs go with the largest neighbour.
-    let least = (faces.len() / 40).clamp(1, 12);
+    let least = (faces.len() / 25).clamp(2, 12);
     while parts.len() > 2 {
         let Some(i) = (0..parts.len()).filter(|&i| parts[i].len() <= least).min_by_key(|&i| parts[i].len()) else {
             break;

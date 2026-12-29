@@ -163,7 +163,7 @@ pub fn rod(mesh: &QuadMesh, edges: &Edges, faces: &[u32], normal: &[Vec3]) -> Op
     let b = top(&from_a);
     let long = from_a[b];
     let around = all / 2.0 / long.max(1e-9);
-    if !long.is_finite() || long < around * 1.3 {
+    if !long.is_finite() || long < around * 2.2 {
         return None;
     }
     // The ends: all that faces out at the tip.
