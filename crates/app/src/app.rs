@@ -115,6 +115,12 @@ pub struct App {
     /// Which of the two pictures what he holds, or points at, belongs to.
     pub hold_flat: bool,
     pub hover_flat: bool,
+    /// The pointer is over the flat view, or was so last.
+    pub over_flat: bool,
+    /// Nothing lies over the picture.
+    pub clean: bool,
+    /// When he last asked to see what is chosen.
+    pub last_focus: f64,
     pub pictures: [Picture; 2],
     pub hold: Hold,
     pub hover: Hover,
@@ -192,6 +198,9 @@ impl App {
             space_eye: None,
             hold_flat: false,
             hover_flat: false,
+            over_flat: false,
+            clean: false,
+            last_focus: -1.0,
             pictures: Default::default(),
             hold: Hold::None,
             hover: Hover::default(),
@@ -478,7 +487,7 @@ impl App {
     }
 
     fn keep_up(&mut self) {
-        let is_moving_island = matches!(self.hold, Hold::Island { .. });
+        let is_moving_island = matches!(self.hold, Hold::Island(_));
         let Some(d) = &mut self.doc else { return };
         let now = d.store.get().clone();
         let quick = d.store.is_dragging() && self.workspace == Workspace::Retopo;

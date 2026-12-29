@@ -2,7 +2,7 @@
 
 use crate::app::{App, Show, Split, Workspace, inside};
 use crate::camera::Eye;
-use crate::tools::{Hold, Hover, Tool, line, path};
+use crate::tools::{Hold, Hover, Part, Tool, line, path};
 use app_engine::{Channel, Line, Look, Mode, Scene};
 use app_labels::label;
 use app_mesh::NONE;
@@ -16,6 +16,8 @@ use app_ui_kit::{
 use egui::{Align2, Color32, Key, PointerButton, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
 use glam::{Mat4, Vec3};
 
+/// The hand goes this far for all of the hardness.
+const WHOLE: f32 = 385.0;
 const AXIS_RADIUS: f32 = 32.0;
 
 /// The flat map on the screen.
@@ -31,6 +33,11 @@ impl FlatEye {
     pub fn uv(&self, p: Pos2) -> glam::Vec2 {
         let d = (p - self.rect.center()) / self.wide + self.mid;
         glam::Vec2::new(d.x, d.y)
+    }
+
+    /// The other way.
+    pub fn screen(&self, uv: glam::Vec2) -> Pos2 {
+        self.rect.center() + (vec2(uv.x, uv.y) - self.mid) * self.wide
     }
 
     fn clip(&self) -> Mat4 {
@@ -55,8 +62,9 @@ impl App {
         let body = Rect::from_min_max(pos2(whole.min.x, bar.max.y), whole.max);
         self.view_bar(&mut inside(ui, bar.expand2(vec2(1.0, 0.0)), "bar"));
         ui.painter().hline(whole.x_range(), bar.max.y, Stroke::new(1.0, tokens::LINE));
-        self.sizing(ui, body);
+        self.sizing(ui);
         self.carry_decal(ui);
+        self.carry_island(ui);
         match self.split[self.workspace as usize] {
             Split::Space => self.space(&mut inside(ui, body, "space")),
             Split::Flat => self.flat_view(&mut inside(ui, body, "flat")),
@@ -67,20 +75,9 @@ impl App {
                 ui.painter().vline(mid, body.y_range(), Stroke::new(1.0, tokens::LINE));
             }
         }
-        self.tool_column(ui, body);
-    }
-
-    pub fn frame(&mut self, all: bool) {
-        self.flat = None;
-        let Some(d) = &self.doc else { return };
-        let source = &d.loaded.model.source;
-        let of_part = self.chosen.part.filter(|_| !all && self.workspace == Workspace::Retopo).map(|p| {
-            let part = &source.parts[p as usize];
-            (part.first..part.first + part.count)
-                .flat_map(|t| source.corners(t as usize))
-                .fold([Vec3::INFINITY, Vec3::NEG_INFINITY], |[a, b], p| [a.min(p), b.max(p)])
-        });
-        self.camera.frame(of_part.unwrap_or_else(|| source.bounds()));
+        if !self.clean {
+            self.tool_column(ui, body);
+        }
     }
 
     // ---- the model ----
@@ -96,11 +93,14 @@ impl App {
         self.space_eye = Some(eye);
         self.draw_space(ui, &eye);
         self.over(ui, &eye, r.contains_pointer());
+        if self.clean {
+            return;
+        }
         self.gizmo(ui, rect);
         let b = tokens::CONTROL;
         let at = pos2(rect.min.x + 8.0, rect.max.y - 8.0 - b);
         let place = |i: f32| Rect::from_min_size(at + vec2(i * (b + 4.0), 0.0), vec2(b, b));
-        if icon_button_at(ui, place(0.0), "frame", &tip("action.frame_all", "Home"), false, true).clicked() {
+        if icon_button_at(ui, place(0.0), "frame", &tip("action.frame_all", "F F"), false, true).clicked() {
             self.frame(true);
         }
         let ortho = self.camera.end().ortho;
@@ -129,10 +129,23 @@ impl App {
                 _ => {}
             }
         }
+        if r.contains_pointer() {
+            self.over_flat = eye.is_none();
+        }
         // A quick click can come and go within one picture.
         let is_mine = r.is_pointer_button_down_on() || r.clicked();
         let pressed = |b| ui.input(|i| i.pointer.button_pressed(b));
         if self.hold.is_none() && is_mine {
+            if pressed(PointerButton::Secondary) && (mods.alt || mods.shift || mods.command) {
+                self.hold_flat = eye.is_none();
+                let part = match (mods.alt, mods.shift) {
+                    (true, _) => Part::Size,
+                    (_, true) => Part::Hardness,
+                    _ => Part::Flow,
+                };
+                self.start_sizing(at, part);
+                return;
+            }
             let camera = if pressed(PointerButton::Middle) {
                 Some(PointerButton::Middle)
             } else if pressed(PointerButton::Primary) && mods.alt {
@@ -169,6 +182,7 @@ impl App {
                 },
                 Hold::Size { .. } => return,
                 Hold::Decal(crate::decals::Held { by_key: true, .. }) => return,
+                Hold::Island(crate::islands::Held { by_key: true, .. }) => return,
                 _ if ui.input(|i| i.key_pressed(Key::Escape) || i.pointer.button_pressed(PointerButton::Secondary)) => {
                     self.cancel();
                     return;
@@ -197,27 +211,28 @@ impl App {
         }
     }
 
-    /// F: the mouse makes the brush larger or smaller until he presses.
-    fn sizing(&mut self, ui: &Ui, body: Rect) {
-        let Hold::Size { hard, start, from } = self.hold else { return };
-        let (at, stop, done) = ui.input(|i| {
-            let stop = i.key_pressed(Key::Escape) || i.pointer.button_pressed(PointerButton::Secondary);
-            let done = i.pointer.button_pressed(PointerButton::Primary) || i.key_pressed(Key::Enter);
-            (i.pointer.latest_pos(), stop, done)
+    /// To the right it grows, until he lets go.
+    fn sizing(&mut self, ui: &Ui) {
+        let Hold::Size { part, start, from } = self.hold else { return };
+        let (at, stop, held) = ui.input(|i| {
+            let stop = i.key_pressed(Key::Escape) || i.pointer.button_pressed(PointerButton::Primary);
+            (i.pointer.latest_pos(), stop, i.pointer.secondary_down())
         });
         if stop {
             self.cancel();
+            self.hold = Hold::Swallow;
             return;
         }
         if let (Some(at), Some(d)) = (at, &self.doc) {
             let by = at.x - from.x;
             let size = d.loaded.model.size;
-            let eye = Eye::new(self.camera.now, body, size);
-            let one = self.flat_now.map_or(eye.point_size(self.camera.now.target) / size, |f| 1.0 / f.wide);
-            self.set_size(hard, start + if hard { by / 200.0 } else { by * one });
+            let flat = self.flat_now.filter(|_| self.hold_flat).map(|f| 1.0 / f.wide);
+            let space = self.space_eye.map(|eye| eye.point_size(self.camera.now.target) / size);
+            let one = if part == Part::Size { flat.or(space).unwrap_or(0.001) } else { 1.0 / WHOLE };
+            self.set_part(part, start + by * one);
         }
-        if done {
-            self.hold = Hold::Swallow;
+        if !held {
+            self.hold = Hold::None;
         }
     }
 
@@ -394,18 +409,14 @@ impl App {
             painter.add(Shape::closed_line(points.clone(), Stroke::new(3.0, tokens::HALO)));
             painter.add(Shape::closed_line(points, Stroke::new(1.5, color)));
         };
-        if let Hold::Size { hard, from, .. } = self.hold {
+        if let Hold::Size { part, from, .. } = self.hold {
             let radius = self.reach() / eye.point_size(self.camera.now.target);
             painter.circle_stroke(from, radius, Stroke::new(3.0, tokens::HALO));
             painter.circle_stroke(from, radius, Stroke::new(1.5, tokens::ACCENT));
             if self.workspace == Workspace::Paint {
                 painter.circle_stroke(from, radius * self.settings.brush[1], Stroke::new(1.0, tokens::TEXT_MUTED));
             }
-            let value = if hard {
-                self.settings.brush[1]
-            } else {
-                self.reach() / self.doc.as_ref().map_or(1.0, |d| d.loaded.model.size)
-            };
+            let value = self.part_now(part);
             text(
                 painter,
                 from,
@@ -549,7 +560,7 @@ impl App {
         if let Some(id) = self.pictures[1].draw(&mut self.engine, &self.render, &scene, true, &state) {
             ui.painter().image(id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
-        if let (true, Some(at)) = (r.contains_pointer(), ui.input(|i| i.pointer.latest_pos()))
+        if let (true, Some(at)) = (r.contains_pointer(), self.held_at(ui))
             && matches!(self.now_tool(), Tool::Brush | Tool::Eraser)
         {
             // As large as it is there: how much of the map one length of the model takes.
@@ -563,36 +574,6 @@ impl App {
                 let radius = self.reach() * scale * eye.wide;
                 ui.painter().circle_stroke(at, radius, Stroke::new(3.0, tokens::HALO));
                 ui.painter().circle_stroke(at, radius, Stroke::new(1.5, tokens::TEXT));
-            }
-        }
-    }
-
-    /// The island that is chosen, and where it is on its way to. Also the edge under the pointer.
-    fn island_lines(&self, to: &mut Vec<Line>) {
-        let Some(shaped) = self.doc.as_ref().and_then(|d| d.shaped.as_ref()) else { return };
-        if self.workspace != Workspace::Uv || shaped.quick {
-            return;
-        }
-        let unwrap = &shaped.surface.unwrap;
-        let mesh = &shaped.surface.mesh;
-        let at = |f: usize, k: usize| Vec3::new(unwrap.at[f][k].x, 1.0 - unwrap.at[f][k].y, 0.0);
-        if let Some(edge) = self.hover.edge {
-            for f in shaped.edges.faces[edge.edge as usize].into_iter().filter(|f| *f != NONE) {
-                let n = app_mesh::QuadMesh::corners(&mesh.faces[f as usize]).len();
-                for k in (0..n).filter(|k| shaped.edges.of_face[f as usize][*k] == edge.edge) {
-                    to.push(line(at(f as usize, k), at(f as usize, (k + 1) % n), 3.0, tokens::ACCENT));
-                }
-            }
-        }
-        let Some(island) = self.island_now().and_then(|i| unwrap.islands.get(i as usize)) else { return };
-        let by = if let Hold::Island { by, .. } = self.hold { Vec3::new(by.x, -by.y, 0.0) } else { Vec3::ZERO };
-        for &f in &island.faces {
-            let n = app_mesh::QuadMesh::corners(&mesh.faces[f as usize]).len();
-            for k in 0..n {
-                let e = shaped.edges.of_face[f as usize][k];
-                if shaped.edges.faces[e as usize][1] == NONE || unwrap.is_seam.get(e as usize) == Some(&true) {
-                    to.push(line(at(f as usize, k) + by, at(f as usize, (k + 1) % n) + by, 2.0, tokens::ACCENT));
-                }
             }
         }
     }
@@ -649,7 +630,7 @@ impl App {
             self.split[i] = split;
         }
         if self.workspace != Workspace::Uv
-            && icon_button(&mut own, "wire", label("show.quads"), self.wire, true).clicked()
+            && icon_button(&mut own, "wire", &tip("show.quads", "Shift+Z"), self.wire, true).clicked()
         {
             self.wire = !self.wire;
         }

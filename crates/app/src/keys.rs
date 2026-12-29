@@ -1,7 +1,7 @@
 //! What the keys do. The place on the keyboard is that of Blender where Blender has one.
 
 use crate::app::{App, Workspace};
-use crate::tools::Tool;
+use crate::tools::{Part, Tool};
 use crate::work::Want;
 use egui::{Key, Modifiers, Ui};
 
@@ -12,20 +12,35 @@ pub const LIST: &[(&str, &str)] = &[
     ("keys.zoom", "Wheel, Ctrl + middle"),
     ("keys.views", "1, 3, 7"),
     ("keys.ortho", "5"),
-    ("keys.frame", ". or Home"),
-    ("keys.brush_size", "F, or [ ]"),
-    ("keys.brush_hard", "Shift + F"),
+    ("keys.focus", "F"),
+    ("action.frame_all", "F F, or Home"),
+    ("keys.wire", "Shift + Z"),
+    ("keys.clean", "N"),
+    ("keys.workspaces", "Alt + 1 2 3 4"),
+    ("keys.brush_size", "Alt + right-drag"),
+    ("keys.brush_hard", "Shift + right-drag"),
+    ("keys.brush_flow", "Ctrl + right-drag"),
     ("keys.straight", "Shift + click"),
     ("keys.erase", "Ctrl"),
     ("keys.decal", "G, R, S"),
+    ("keys.reset_place", "Alt + G R S"),
+    ("keys.mute", "M"),
+    ("action.duplicate", "Shift + D"),
+    ("action.rename", "F2"),
+    ("action.delete", "X"),
     ("keys.cancel", "Esc, right-click"),
     ("keys.value", "Backspace"),
     ("action.undo", "Ctrl + Z"),
     ("action.redo", "Ctrl + Shift + Z"),
+    ("action.open_project", "Ctrl + O"),
+    ("action.open_model", "Ctrl + I"),
     ("action.save", "Ctrl + S"),
     ("action.export", "Ctrl + E"),
 ];
 
+/// The same key again this soon means the next thing.
+const TWICE: f64 = 0.4;
+const ALT: Modifiers = Modifiers::ALT;
 const NONE: Modifiers = Modifiers::NONE;
 const CTRL: Modifiers = Modifiers::COMMAND;
 const SHIFT: Modifiers = Modifiers::SHIFT;
@@ -33,8 +48,12 @@ const BOTH: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
 
 impl App {
     pub fn keys(&mut self, ui: &Ui) {
-        if ui.ctx().memory(|m| m.focused().is_some()) || self.chosen.renaming.is_some() {
+        if ui.ctx().text_edit_focused() || self.chosen.renaming.is_some() {
             return;
+        }
+        // Tab goes from button to button and would keep the keys from here.
+        if let Some(id) = ui.ctx().memory(|m| m.focused()) {
+            ui.ctx().memory_mut(|m| m.surrender_focus(id));
         }
         // The one with more keys held is asked about first.
         let hit = |m: Modifiers, k: Key| ui.input_mut(|i| i.consume_key(m, k));
@@ -51,6 +70,9 @@ impl App {
             self.save(false);
         }
         if hit(CTRL, Key::O) {
+            self.ask_open(Want::Project);
+        }
+        if hit(CTRL, Key::I) {
             self.ask_open(Want::Model);
         }
         if self.doc.is_none() {
@@ -59,33 +81,87 @@ impl App {
         if hit(CTRL, Key::E) {
             self.pick(Want::ExportTo);
         }
-        for (key, workspace) in [Key::F1, Key::F2, Key::F3, Key::F4].into_iter().zip(Workspace::ALL) {
-            if hit(NONE, key) {
+        for (key, workspace) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4].into_iter().zip(Workspace::ALL) {
+            if hit(ALT, key) {
                 self.go_to(workspace);
             }
         }
         if !self.hold.is_none() {
             return;
         }
+        self.place_keys(ui);
         self.decal_keys(ui);
+        self.island_keys(ui);
+        self.layer_keys(ui);
         for (tool, m, key) in Tool::keys(self.workspace) {
             if hit(*m, *key) {
                 self.tool[self.workspace as usize] = *tool;
             }
         }
         self.view_keys(ui);
-        if hit(NONE, Key::Delete) || (self.workspace != Workspace::Paint && hit(NONE, Key::X)) {
+        if hit(NONE, Key::Delete) || hit(NONE, Key::X) {
             self.delete_chosen();
         }
-        if hit(NONE, Key::OpenBracket) {
-            self.settings.brush[0] = (self.settings.brush[0] / 1.15).max(0.001);
+        for (key, up) in [(Key::OpenBracket, false), (Key::CloseBracket, true)] {
+            if hit(SHIFT, key) && self.workspace == Workspace::Paint {
+                let quarter = (self.settings.brush[1] * 4.0).round();
+                self.set_part(Part::Hardness, (quarter + if up { 1.0 } else { -1.0 }) / 4.0);
+            }
+            if hit(NONE, key) {
+                self.set_part(Part::Size, self.part_now(Part::Size) * if up { 1.15 } else { 1.0 / 1.15 });
+            }
         }
-        if hit(NONE, Key::CloseBracket) {
-            self.settings.brush[0] = (self.settings.brush[0] * 1.15).min(0.5);
+    }
+
+    /// What the chosen layer or step has keys for.
+    fn layer_keys(&mut self, ui: &Ui) {
+        let hit = |m: Modifiers, k: Key| ui.input_mut(|i| i.consume_key(m, k));
+        if hit(NONE, Key::M) {
+            match (self.workspace, self.chosen.step, self.chosen.layer) {
+                (Workspace::Retopo, Some(id), _) => self.edit("done.step", |p| {
+                    p.retopo.steps.iter_mut().filter(|s| s.id == id).for_each(|s| s.on = !s.on);
+                }),
+                (Workspace::Paint, _, Some(id)) => {
+                    self.edit("done.layer", |p| p.layer_mut(id).into_iter().for_each(|l| l.on = !l.on));
+                }
+                _ => {}
+            }
         }
-        let hard = hit(SHIFT, Key::F);
-        if hard || hit(NONE, Key::F) {
-            self.start_sizing(ui, hard);
+        if self.workspace != Workspace::Paint {
+            return;
+        }
+        let Some(layer) = self.project().and_then(|p| p.layer(self.chosen.layer?).cloned()) else { return };
+        if hit(NONE, Key::F2) {
+            self.chosen.renaming = Some((layer.id, crate::panels::name_of(&layer)));
+        }
+        if hit(SHIFT, Key::D) {
+            self.add_layers("action.duplicate", vec![layer]);
+            self.grab_decal(ui, crate::decals::Grab::Move);
+        }
+    }
+
+    /// Back to where it was, as it was turned, or as large as it was.
+    fn place_keys(&mut self, ui: &Ui) {
+        for (key, what) in [(Key::G, 0), (Key::R, 1), (Key::S, 2)] {
+            if !ui.input_mut(|i| i.consume_key(ALT, key)) {
+                continue;
+            }
+            match (self.workspace, what) {
+                (Workspace::Uv, _) => self.change_island(|o| match what {
+                    0 => o.by = glam::Vec2::ZERO,
+                    1 => o.turn = 0.0,
+                    _ => o.scale = 1.0,
+                }),
+                (Workspace::Paint, 1) => {
+                    if let Some((id, _)) = self.chosen_decal() {
+                        self.edit("done.decal", |p| {
+                            let decal = p.layer_mut(id).and_then(|l| l.decal.as_mut());
+                            decal.into_iter().for_each(|d| d.turn = 0.0);
+                        });
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -117,8 +193,25 @@ impl App {
         if hit(NONE, Key::Home) {
             self.frame(true);
         }
-        if hit(NONE, Key::Period) {
-            self.frame(false);
+        if hit(NONE, Key::Period) || hit(NONE, Key::F) {
+            let now = ui.input(|i| i.time);
+            let again = now - self.last_focus < TWICE;
+            self.last_focus = now;
+            self.frame(again);
+        }
+        if hit(SHIFT, Key::Z) {
+            self.wire = !self.wire;
+        }
+        if hit(NONE, Key::N) {
+            self.clean = !self.clean;
+        }
+        for (key, by) in [(Key::Plus, 1.0), (Key::Minus, -1.0)] {
+            if hit(NONE, key) {
+                match &mut self.flat {
+                    Some((_, wide)) if self.over_flat => *wide = (*wide * 1.2f32.powf(by)).clamp(40.0, 60_000.0),
+                    _ => self.camera.zoom(by),
+                }
+            }
         }
     }
 

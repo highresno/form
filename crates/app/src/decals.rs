@@ -169,15 +169,19 @@ impl App {
         if self.workspace != Workspace::Paint {
             return;
         }
-        let Some((layer, was)) = self.chosen_decal() else { return };
         for (key, grab) in [(Key::G, Grab::Move), (Key::S, Grab::Size), (Key::R, Grab::Turn)] {
-            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key))
-                && let Some(from) = ui.input(|i| i.pointer.latest_pos())
-            {
-                self.tool[Workspace::Paint as usize] = Tool::Decal;
-                self.hold = Hold::Decal(Held { layer, was, grab, from, by_key: true });
-                return;
+            if self.hold.is_none() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {
+                self.grab_decal(ui, grab);
             }
+        }
+    }
+
+    /// The chosen one follows the mouse until he presses.
+    pub fn grab_decal(&mut self, ui: &Ui, grab: Grab) {
+        if let (Some((layer, was)), Some(from)) = (self.chosen_decal(), ui.input(|i| i.pointer.latest_pos())) {
+            self.tool[Workspace::Paint as usize] = Tool::Decal;
+            self.hold_flat = false;
+            self.hold = Hold::Decal(Held { layer, was, grab, from, by_key: true });
         }
     }
 

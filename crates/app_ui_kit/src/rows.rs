@@ -130,6 +130,11 @@ pub fn name_field(ui: &mut Ui, rect: Rect, words: &mut String) -> bool {
     let r = ui.put(rect, edit);
     if !r.has_focus() && !r.lost_focus() {
         r.request_focus();
+        // All of it is chosen, so that what he writes takes its place.
+        let mut state = egui::text_edit::TextEditState::load(ui.ctx(), r.id).unwrap_or_default();
+        let (start, end) = (egui::text::CCursor::new(0), egui::text::CCursor::new(words.chars().count()));
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(start, end)));
+        state.store(ui.ctx(), r.id);
     }
     r.lost_focus()
 }

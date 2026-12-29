@@ -50,7 +50,7 @@ impl App {
             }
             // The maps are older than the quads.
             let dot = w == Workspace::Bake && !is_baked && self.bakes > 0;
-            if tab(&mut mid, words[i], self.workspace == w, dot, ["F1", "F2", "F3", "F4"][i]).clicked() {
+            if tab(&mut mid, words[i], self.workspace == w, dot, ["Alt+1", "Alt+2", "Alt+3", "Alt+4"][i]).clicked() {
                 self.go_to(w);
             }
         }
@@ -84,10 +84,10 @@ impl App {
         icon(ui.painter(), "down", pos2(rect.max.x - 10.0, rect.center().y), 12.0, tokens::TEXT_MUTED);
         menu_under(&r, false, |ui| {
             ui.set_width(tokens::MENU_WIDTH + 40.0);
-            if menu_row(ui, Some("cube"), label("action.open_model"), "Ctrl+O", false, true) {
+            if menu_row(ui, Some("cube"), label("action.open_model"), "Ctrl+I", false, true) {
                 self.ask_open(Want::Model);
             }
-            if menu_row(ui, Some("folder"), label("action.open_project"), "", false, true) {
+            if menu_row(ui, Some("folder"), label("action.open_project"), "Ctrl+O", false, true) {
                 self.ask_open(Want::Project);
             }
             let has = self.doc.is_some();

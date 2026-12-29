@@ -7,6 +7,7 @@ mod retopo;
 mod uv;
 
 use egui::{ScrollArea, Ui};
+pub use layers::name_of;
 
 /// A panel longer than the window can be pulled.
 pub fn scroll(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {

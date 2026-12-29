@@ -78,7 +78,7 @@ impl Tool {
 
     pub fn key(self) -> &'static str {
         match self {
-            Self::Select => "Q",
+            Self::Select => "V",
             Self::Guide => "D",
             Self::Density => "T",
             Self::Move | Self::Island => "G",
@@ -97,7 +97,7 @@ impl Tool {
             Workspace::Retopo => &[
                 (Tool::AddLoop, Modifiers::COMMAND, Key::R),
                 (Tool::RemoveLoop, Modifiers::SHIFT, Key::R),
-                (Tool::Select, NONE, Key::Q),
+                (Tool::Select, NONE, Key::V),
                 (Tool::Guide, NONE, Key::D),
                 (Tool::Density, NONE, Key::T),
                 (Tool::Move, NONE, Key::G),
@@ -117,6 +117,14 @@ impl Tool {
     }
 }
 
+/// What of the brush he changes by dragging.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Part {
+    Size,
+    Hardness,
+    Flow,
+}
+
 /// What he is in the middle of.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub enum Hold {
@@ -131,18 +139,15 @@ pub enum Hold {
         at: Vec3,
         by: Vec3,
     },
-    Island {
-        at: Vec3,
-        by: Vec2,
-    },
+    Island(crate::islands::Held),
     Paint {
         layer: u64,
         stroke: Stroke,
     },
     Decal(crate::decals::Held),
-    /// The size of the brush, or how hard it is, by moving the mouse.
+    /// The size of the brush, or how hard it is, by dragging with the right button.
     Size {
-        hard: bool,
+        part: Part,
         start: f32,
         from: Pos2,
     },
@@ -352,6 +357,7 @@ impl App {
 
     /// He pressed on the model or on the map.
     pub fn press(&mut self, ui: &Ui, eye: Option<&Eye>, at: Pos2, flat: Option<Vec2>) {
+        let screen = at;
         self.point_at(ui, eye, at, flat);
         let place = self.hover.at.map(|p| p.0);
         match self.now_tool() {
@@ -373,7 +379,7 @@ impl App {
             Tool::Island => {
                 self.chosen.island = place;
                 if let (Some(at), Some(_)) = (place, flat) {
-                    self.hold = Hold::Island { at, by: Vec2::ZERO };
+                    self.hold_island(at, crate::decals::Grab::Move, screen, false);
                 }
             }
             Tool::Brush | Tool::Eraser => self.press_brush(ui, eye, at),
@@ -458,10 +464,8 @@ impl App {
                 let step = Step::Move { at, by, radius: self.settings.move_reach * size };
                 self.drag_step(step);
             }
-            Hold::Island { at, .. } => {
-                let start = ui.input(|i| i.pointer.press_origin()).unwrap_or(from);
-                let by = flat(to) - flat(start);
-                self.hold = Hold::Island { at, by: Vec2::new(by.x, -by.y) };
+            Hold::Island(held) => {
+                self.hold = Hold::Island(self.pull_island(held, to, ui.input(|i| i.modifiers.command)));
             }
             Hold::Paint { layer, mut stroke } => {
                 self.paint_along(eye, from, to, flat, &mut stroke, pressure(ui));
@@ -528,7 +532,7 @@ impl App {
                 _ => {}
             },
             Hold::Point { by, .. } if by != Vec3::ZERO => self.end_step("done.move"),
-            Hold::Island { at, by } if by != Vec2::ZERO => self.move_island(at, by),
+            Hold::Island(held) => self.release_island(&held),
             Hold::Decal(_) => self.release_decal(),
             Hold::Paint { layer, stroke } => {
                 let name = match (stroke.to, stroke.erase) {
@@ -554,8 +558,8 @@ impl App {
     }
 
     pub fn cancel(&mut self) {
-        if let Hold::Size { hard, start, .. } = self.hold {
-            self.set_size(hard, start);
+        if let Hold::Size { part, start, .. } = self.hold {
+            self.set_part(part, start);
         }
         self.hold = Hold::None;
         if let Some(d) = &mut self.doc {
@@ -573,12 +577,6 @@ impl App {
             p.uv.places.len() - 1
         });
         change(&mut p.uv.places[i]);
-    }
-
-    fn move_island(&mut self, at: Vec3, by: Vec2) {
-        let Some(d) = &mut self.doc else { return };
-        let Some(shaped) = &d.shaped else { return };
-        d.store.edit("done.island", |p| Self::place_island(p, shaped, at, |o| o.by += by));
     }
 
     // ---- the brush ----
@@ -661,22 +659,27 @@ impl App {
         }
     }
 
-    pub fn start_sizing(&mut self, ui: &Ui, hard: bool) {
-        let Some(from) = ui.input(|i| i.pointer.latest_pos()) else { return };
-        if hard && self.workspace != Workspace::Paint || !self.now_tool().has_area() {
+    /// `from`: where he pressed.
+    pub fn start_sizing(&mut self, from: Pos2, part: Part) {
+        if part != Part::Size && self.workspace != Workspace::Paint || !self.now_tool().has_area() {
             return;
         }
-        let start = match (hard, self.workspace) {
-            (true, _) => self.settings.brush[1],
-            (_, Workspace::Paint) => self.settings.brush[0],
-            _ => self.settings.reach,
-        };
-        self.hold = Hold::Size { hard, start, from };
+        self.hold = Hold::Size { part, start: self.part_now(part), from };
     }
 
-    pub fn set_size(&mut self, hard: bool, to: f32) {
-        match (hard, self.workspace) {
-            (true, _) => self.settings.brush[1] = to.clamp(0.0, 1.0),
+    pub fn part_now(&self, part: Part) -> f32 {
+        match (part, self.workspace) {
+            (Part::Hardness, _) => self.settings.brush[1],
+            (Part::Flow, _) => self.settings.brush[2],
+            (_, Workspace::Paint) => self.settings.brush[0],
+            _ => self.settings.reach,
+        }
+    }
+
+    pub fn set_part(&mut self, part: Part, to: f32) {
+        match (part, self.workspace) {
+            (Part::Hardness, _) => self.settings.brush[1] = to.clamp(0.0, 1.0),
+            (Part::Flow, _) => self.settings.brush[2] = to.clamp(0.0, 1.0),
             (_, Workspace::Paint) => self.settings.brush[0] = to.clamp(0.001, 0.5),
             _ => self.settings.reach = to.clamp(0.005, 0.5),
         }
