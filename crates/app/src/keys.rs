@@ -28,7 +28,13 @@ pub const LIST: &[(&str, &str)] = &[
     ("keys.mute", "M"),
     ("action.duplicate", "Shift + D"),
     ("action.rename", "F2"),
-    ("action.delete", "X"),
+    ("action.delete", "Delete, X"),
+    ("keys.swap", "X"),
+    ("keys.black_white", "D"),
+    ("keys.overlay", "\\"),
+    ("keys.alone", "Alt + click"),
+    ("keys.mask_off", "Shift + click"),
+    ("keys.mask_copy", "Alt + drag"),
     ("keys.cancel", "Esc, right-click"),
     ("keys.value", "Backspace"),
     ("action.undo", "Ctrl + Z"),
@@ -100,6 +106,7 @@ impl App {
             }
         }
         self.view_keys(ui);
+        self.mask_keys(ui);
         if hit(NONE, Key::Delete) || hit(NONE, Key::X) {
             self.delete_chosen();
         }

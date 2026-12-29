@@ -5,9 +5,9 @@ use crate::picture::Picture;
 use crate::settings::Settings;
 use crate::tools::{Hold, Hover, Tool};
 use crate::work::{self, Loaded, News, Post, Shaped, Shaper, Want};
-use app_engine::{Around, Channel, Engine, Gpu, Line};
+use app_engine::{Around, Channel, Engine, Gpu, Line, Seen};
 use app_labels::label;
-use app_project::{Project, Store};
+use app_project::{Project, Spot, Store};
 use app_ui_kit::tokens::{self, Type};
 use app_ui_kit::{Did, button, plate, text};
 use egui::{Align2, Rect, Ui, pos2, vec2};
@@ -72,6 +72,8 @@ pub struct Chosen {
     pub step: Option<u64>,
     pub part: Option<u32>,
     pub layer: Option<u64>,
+    /// The mask he works on. None: what the layer is made of.
+    pub mask: Option<Spot>,
     /// A place on the island.
     pub island: Option<glam::Vec3>,
     /// The mask and the filter that show their values: mask, filter on the layer, filter on the mask.
@@ -131,6 +133,12 @@ pub struct App {
     pub hover: Hover,
     pub mirror: [bool; 3],
     pub last_painted: Option<egui::Pos2>,
+    /// The two greys for masks: what the brush lays on, and what the eraser does.
+    pub ink: [f32; 2],
+    /// The mask he works on is seen alone.
+    pub is_alone: bool,
+    /// A mask on its way to another layer.
+    pub mask_drag: Option<Spot>,
     pub shelf: crate::shelf::Pictures,
     pub thumbs: crate::picture::Thumbs,
     pub toast: Option<Toast>,
@@ -141,7 +149,7 @@ pub struct App {
     /// Waits for an answer about changes that are not saved.
     leaving: Option<Leaving>,
     pub is_leaving: bool,
-    painted_changes: (u64, u64, Option<u64>, bool),
+    painted_changes: (u64, u64, Option<Seen>, bool),
     pub lines: [Lines; 2],
     pub line_keys: u64,
     pub updates: app_update::Updates,
@@ -218,6 +226,9 @@ impl App {
             hover: Hover::default(),
             mirror: [false; 3],
             last_painted: None,
+            ink: crate::panels::INK,
+            is_alone: false,
+            mask_drag: None,
             shelf: crate::shelf::Pictures::new(&cc.egui_ctx),
             thumbs: Default::default(),
             toast: None,
@@ -555,9 +566,9 @@ impl App {
         if !self.engine.has_maps() || !matches!(self.workspace, Workspace::Paint | Workspace::Bake) {
             return;
         }
-        let solo = if self.channel == Some(Channel::Mask) { self.chosen.layer } else { None };
+        let solo = self.seen_mask();
         let live = match &self.hold {
-            Hold::Paint { layer, stroke } => Some((*layer, stroke)),
+            Hold::Paint { spot, stroke } => Some((*spot, stroke)),
             _ => None,
         };
         let state = (d.store.changes, self.engine.made(), solo, live.is_some());

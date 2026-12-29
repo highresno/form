@@ -8,7 +8,7 @@ struct Layer {
     extra: array<vec4f, 3>,   // for roughness, metal, height: kind + seed * 32, tiles, low, high
     picture: vec4f,    // tiles, level, is there, relief
     more: vec4f,       // blend, first, lowest, highest
-    flags: vec4f,      // invert mask, world size of a pixel, -, -
+    flags: vec4f,      // -, world size of a pixel, -, -
     // A decal: where it lies and how deep it goes; to the right and up, with half its sides; how often, and which way it goes on.
     decal: vec4f,
     right: vec4f,
@@ -183,11 +183,11 @@ fn stick(P: vec3f, N: vec3f) -> Stuck {
         default: { return vec4f(old * g); }
     }
 }
-/// The painted mask on top, and the whole turned around.
+/// One mask over another, with the first turned around or not.
 @fragment fn mask_paint(s: Screen) -> @location(0) vec4f {
     let p = vec2i(s.at.xy);
     var g = textureLoad(mask_in, p, 0).r;
-    if (u.flags.x > .5) { g = 1. - g; }
+    if (m.values.x > .5) { g = 1. - g; }
     return vec4f(g * textureLoad(a0, p, 0).r);
 }
 

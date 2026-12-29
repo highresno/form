@@ -6,6 +6,7 @@ A standalone Windows program for hard-surface models: open a model, lay clean qu
 - **UV**: seams by angle and along the lines of the quads, cut and join by hand, move islands, checker.
 - **Bake**: normal, ambient occlusion, curvature, thickness, position, part ID.
 - **Paint**: layers of paint, fill, material and adjustment, with blend modes, generated and painted masks, smart filters on a layer or its mask, patterns and effects. Brush on the model and on the flat map. Looks, materials, wear and filters in the asset browser. Brush tips are pictures from the library.
+- **Masks**: every layer has one master mask, the small picture in Layers, over all its content, filters and masks. Click it to paint black and white on it, as in Imagine. One system for every mask: `Cover` in `app_project`, `panels/covers.rs` for clicks, menu, drag and values.
 - **Decals**: signs, tape, screws and leaks from the collection lie on one place of the model as a layer. Handles, or G, R and S as in Blender, move, turn and scale them.
 - **Export**: OBJ with quads, GLB with textures inside, PNG textures, baked maps. Projects are saved as `.form`.
 - **Camera**: as in Blender. The wheel goes to what is under the pointer and turning goes around it.

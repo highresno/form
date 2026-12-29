@@ -1,6 +1,6 @@
 //! The project on disk: one file with the model inside, so it opens anywhere.
 
-use crate::{Model, Project};
+use crate::{Layer, Model, Project};
 use app_mesh::{Part, Source};
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
@@ -45,7 +45,8 @@ struct Head {
     has_uv: bool,
 }
 
-const FORMAT: u32 = 1;
+/// 2: masks are painted with greys and lie apart from the content.
+const FORMAT: u32 = 2;
 
 pub fn save(path: &Path, project: &Project, model: &Model) -> Result<(), FileError> {
     let s = &model.source;
@@ -87,7 +88,10 @@ pub fn open(path: &Path) -> Result<(Project, Model), FileError> {
     if format.is_none_or(|f| f > u64::from(FORMAT)) {
         return Err(FileError::Newer);
     }
-    let head: Head = serde_json::from_slice(head).map_err(|_| FileError::Damaged)?;
+    let mut head: Head = serde_json::from_slice(head).map_err(|_| FileError::Damaged)?;
+    if head.format < 2 {
+        head.project.layers.iter_mut().for_each(Layer::renew);
+    }
     let body = &rest[long..];
     let words = head.points * 3 + head.triangles * (3 + 9 + if head.has_uv { 6 } else { 0 });
     if body.len() != words * 4 {
@@ -107,4 +111,22 @@ pub fn open(path: &Path) -> Result<(Project, Model), FileError> {
     let uvs = head.has_uv.then(|| (0..head.triangles).map(|_| [v2(), v2(), v2()]).collect());
     let source = Source { name: head.name, points, triangles, normals, uvs, parts: head.parts };
     Ok((head.project, Model::new(source)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mask_from_the_first_format_becomes_the_master() {
+        let old = r#"{"id":4,"kind":"paint","hidden_first":true,"strokes":[
+            {"to":"content","color":[1,0,0]},{"to":"mask","erase":false},{"to":"mask","erase":true}]}"#;
+        let mut layer: Layer = serde_json::from_str(old).unwrap();
+        layer.renew();
+        let greys: Vec<f32> = layer.master.strokes.iter().map(|s| s.color[0]).collect();
+        assert_eq!((layer.strokes.len(), greys, layer.master.black), (1, vec![1.0, 0.0], true));
+        assert!(layer.master.strokes.iter().all(|s| !s.erase));
+        let again: Layer = serde_json::from_slice(&serde_json::to_vec(&layer).unwrap()).unwrap();
+        assert_eq!(again, layer);
+    }
 }

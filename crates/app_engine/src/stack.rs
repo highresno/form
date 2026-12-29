@@ -2,7 +2,7 @@
 
 use crate::gpu::Give;
 use crate::{CONTENT, Engine, FINISHED, MASK, Pictures, Tex};
-use app_project::{Filter, FilterKind, Layer, LayerKind, MaskKind, MaskMode, PatternKind, StrokeTo};
+use app_project::{Cover, Filter, FilterKind, Layer, LayerKind, MaskKind, MaskMode, PatternKind, Spot};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -11,15 +11,15 @@ type Three = [Tex; 3];
 #[derive(Default)]
 pub struct Stack {
     pub out: Option<Three>,
-    /// The mask of one layer alone.
+    /// One mask alone.
     pub solo: Option<Tex>,
     /// What was last laid together, with how far the strokes had come.
     last: Vec<(Layer, u64)>,
-    last_solo: Option<u64>,
+    last_solo: Option<Seen>,
     is_made: bool,
     /// Everything below the layer he works on, so that a drag only does what is above.
     below: Option<(usize, Three)>,
-    pub thumbs: HashMap<u64, Tex>,
+    pub thumbs: HashMap<Spot, Tex>,
     /// Counts every change of the strokes.
     pub version: u64,
     /// Counts every time the maps were made.
@@ -31,6 +31,27 @@ impl Stack {
     pub fn forget(&mut self) {
         let (version, made) = (self.version + 1, self.made + 1);
         *self = Self { version, made, thumbs: std::mem::take(&mut self.thumbs), ..Self::default() };
+    }
+}
+
+/// Which mask is wanted alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seen {
+    /// All the masks of a layer together.
+    Whole(u64),
+    One(Spot),
+}
+
+/// What the filter shader does with masks alone.
+const EXPAND: u32 = 30;
+const LEVEL: u32 = 31;
+
+impl Seen {
+    fn is_in(self, l: &Layer) -> bool {
+        match self {
+            Self::Whole(id) => l.id == id,
+            Self::One(spot) => l.paintings().iter().any(|(s, ..)| *s == spot),
+        }
     }
 }
 
@@ -141,22 +162,34 @@ impl Engine {
             n[60..64].copy_from_slice(&[times.x, times.y, yes(d.repeats[0]), yes(d.repeats[1])]);
         }
         n[40..44].copy_from_slice(&[l.blend.number() as f32, yes(first), z[0], z[1]]);
-        n[44..46].copy_from_slice(&[yes(l.mask_invert), maps_pixel]);
+        n[45] = maps_pixel;
         n
     }
 
     fn filter(&mut self, e: &mut wgpu::CommandEncoder, f: &Filter, own: &mut [Tex; 2], is_mask: bool, n: u32) {
-        if !f.on || f.opacity <= 0.0 {
-            return;
+        if f.on && f.opacity > 0.0 {
+            self.filter_as(e, f, f.kind.number(), own, is_mask, n);
         }
+    }
+
+    /// `kind`: a number of the shader, which has some more that are not on any list.
+    fn filter_as(
+        &mut self,
+        e: &mut wgpu::CommandEncoder,
+        f: &Filter,
+        kind: u32,
+        own: &mut [Tex; 2],
+        is_mask: bool,
+        n: u32,
+    ) {
         let pixel = self.maps.as_ref().map_or(1.0, |m| m.pixel);
         let before = [own[0].clone(), own[1].clone()];
-        let passes = if f.kind == FilterKind::Blur { 2 } else { 1 };
+        let passes = if kind == FilterKind::Blur.number() { 2 } else { 1 };
         for pass in 0..passes {
             let mut numbers = [0.0; 24];
             numbers[..4].copy_from_slice(&f.values);
             // Two halves of a blur are mixed in as one.
-            numbers[4..8].copy_from_slice(&[f.kind.number() as f32, f.opacity, f.seed as f32, pass as f32]);
+            numbers[4..8].copy_from_slice(&[kind as f32, f.opacity, f.seed as f32, pass as f32]);
             f.colors.iter().enumerate().for_each(|(i, c)| numbers[8 + i * 4..11 + i * 4].copy_from_slice(c));
             numbers[20..22].copy_from_slice(&[pixel, yes(is_mask)]);
             let to = if is_mask {
@@ -189,13 +222,59 @@ impl Engine {
 
     fn give_back(&mut self, all: impl IntoIterator<Item = Tex>) {
         for t in all {
-            if t.texture.width() > 1 && self.stack.spare.len() < 16 {
+            // What is painted stays with the one that has it.
+            if t.texture.width() > 1
+                && t.texture.format() != wgpu::TextureFormat::R8Unorm
+                && self.stack.spare.len() < 16
+            {
                 self.stack.spare.push(t);
             }
         }
     }
 
-    /// The mask of a layer: all that makes it, what he has painted, and its filters.
+    /// A painted mask with its edge moved and softened. None: it hides nothing.
+    fn covered(&mut self, e: &mut wgpu::CommandEncoder, spot: Spot, c: &Cover, n: u32) -> Option<Tex> {
+        if !c.on || c.density <= 0.0 {
+            return None;
+        }
+        let painted = self.painted_on(spot).cloned();
+        if painted.is_none() && c.is_white() {
+            return None;
+        }
+        let first = if c.black { self.black.clone() } else { self.white.clone() };
+        let mut own = [painted.unwrap_or_else(|| self.wide(e, &first, n)), self.black.clone()];
+        let step = |values: [f32; 4]| Filter { values, ..Filter::new(FilterKind::Blur) };
+        if c.invert {
+            self.filter_as(e, &step([1.0, 1.0, 0.0, 0.0]), LEVEL, &mut own, true, n);
+        }
+        if c.expand != 0.0 {
+            self.filter_as(e, &step([c.expand * 2.0, 0.0, 0.0, 0.0]), EXPAND, &mut own, true, n);
+        }
+        if c.feather > 0.0 {
+            // The blur reaches a fifth of its value squared.
+            let far = (c.feather * 10.0).sqrt();
+            self.filter_as(e, &step([far, 0.0, 0.0, 0.0]), FilterKind::Blur.number(), &mut own, true, n);
+        }
+        if c.density < 1.0 {
+            self.filter_as(e, &step([0.0, c.density, 0.0, 0.0]), LEVEL, &mut own, true, n);
+        }
+        let [out, _] = own;
+        Some(out)
+    }
+
+    /// One mask laid over another, and the first turned around if asked for.
+    fn both(&mut self, e: &mut wgpu::CommandEncoder, a: &Tex, b: &Tex, invert: bool, work: &Work, n: u32) -> Tex {
+        let thin = [a, b].map(|t| t.texture.width() == 1);
+        let [a, b] = [a, b].map(|t| self.wide(e, t, n));
+        let to = self.spare(n, MASK);
+        let mut one = [0.0; 16];
+        one[0] = yes(invert);
+        self.layer_pass(e, &self.p.mask_paint, &[&to.view], work, [&b, &self.black, &self.black], &a, &one);
+        self.give_back([a, b].into_iter().zip(thin).filter_map(|(t, thin)| thin.then_some(t)));
+        to
+    }
+
+    /// The mask of a layer: all that makes it, and its filters. The master is not in it.
     fn mask(&mut self, e: &mut wgpu::CommandEncoder, l: &Layer, work: &Work, n: u32) -> Tex {
         let z = self.ground.as_ref().map_or([-1.0, 1.0], |g| g.z);
         let mut now = self.white.clone();
@@ -247,15 +326,8 @@ impl Engine {
             self.give_back([from]);
             now = to;
         }
-        let painted = self.painted_on(l.id, StrokeTo::Mask).cloned();
-        if painted.is_some() || l.mask_invert || now.texture.width() == 1 {
-            let to = self.spare(n, MASK);
-            let from = self.wide(e, &now, n);
-            let painted = painted.unwrap_or_else(|| self.wide(e, &self.white.clone(), n));
-            let own = [&painted, &self.black, &self.black];
-            self.layer_pass(e, &self.p.mask_paint, &[&to.view], work, own, &from, &[0.0; 16]);
-            self.give_back([from]);
-            now = to;
+        if l.mask_invert || now.texture.width() == 1 {
+            now = self.both(e, &now, &self.white.clone(), l.mask_invert, work, n);
         }
         for f in &l.mask_filters {
             let mut own = [now, self.black.clone()];
@@ -277,9 +349,9 @@ impl Engine {
         to
     }
 
-    pub(crate) fn compose(&mut self, layers: &[Layer], solo: Option<u64>) {
+    pub(crate) fn compose(&mut self, layers: &[Layer], solo: Option<Seen>) {
         let Some(n) = self.maps.as_ref().map(|m| m.size) else { return };
-        let now: Vec<(Layer, u64)> = layers.iter().map(|l| (l.clone(), self.painted_version(l.id))).collect();
+        let now: Vec<(Layer, u64)> = layers.iter().map(|l| (l.clone(), self.painted_version(l))).collect();
         let first = now.iter().zip(&self.stack.last).position(|(a, b)| a != b);
         let first = first.unwrap_or(now.len().min(self.stack.last.len()));
         let is_same = first == now.len() && now.len() == self.stack.last.len();
@@ -287,7 +359,7 @@ impl Engine {
             return;
         }
         // The picture of one mask needs its layer made again.
-        let first = match solo.and_then(|id| layers.iter().position(|l| l.id == id)) {
+        let first = match solo.and_then(|s| layers.iter().position(|l| s.is_in(l))) {
             Some(i) if solo != self.stack.last_solo => first.min(i),
             _ => first,
         };
@@ -325,7 +397,7 @@ impl Engine {
                 self.stack.below = Some((i, now_three.clone()));
                 new_below = None;
             }
-            let is_solo = solo == Some(l.id);
+            let is_solo = solo.is_some_and(|s| s.is_in(l));
             if !l.on && !is_solo {
                 continue;
             }
@@ -338,16 +410,15 @@ impl Engine {
             let numbers = self.numbers(l, pictures.as_deref(), false);
             let under = now_three.clone();
             let work = Work { numbers, under: &under, pictures };
-            let mask = self.mask(&mut e, l, &work, n);
-            if is_solo {
-                let to = self.gpu.square(n, MASK);
-                self.gpu.copy(&mut e, &mask, &to);
-                self.stack.solo = Some(to);
+            let mut mask = self.mask(&mut e, l, &work, n);
+            let master = self.covered(&mut e, Spot::Master(l.id), &l.master, n);
+            self.show_mask(&mut e, Spot::Master(l.id), master.as_ref(), solo, n);
+            if let Some(master) = master {
+                let all = self.both(&mut e, &mask, &master, false, &work, n);
+                self.give_back([std::mem::replace(&mut mask, all)]);
             }
-            let thumb = self.gpu.square(48, wgpu::TextureFormat::Rgba8Unorm);
-            self.stack.thumbs.entry(l.id).or_insert(thumb);
-            if let Some(t) = self.stack.thumbs.get(&l.id) {
-                self.small(&mut e, &mask, t);
+            if solo == Some(Seen::Whole(l.id)) {
+                self.keep_solo(&mut e, &mask, n);
             }
             if !l.on {
                 self.give_back([mask]);
@@ -355,7 +426,7 @@ impl Engine {
             }
             let [a, b, d] = self.three(n);
             {
-                let painted = self.painted_on(l.id, StrokeTo::Content).unwrap_or(&self.black);
+                let painted = self.painted_on(Spot::Content(l.id)).unwrap_or(&self.black);
                 let own = [painted, &self.black, &self.black];
                 let to = [&a.view, &b.view, &d.view];
                 self.layer_pass(&mut e, &self.p.content, &to, &work, own, &mask, &[0.0; 16]);
@@ -409,8 +480,40 @@ impl Engine {
         self.stack.last_solo = solo;
         self.stack.is_made = true;
         self.stack.made += 1;
-        let ids: Vec<u64> = layers.iter().map(|l| l.id).collect();
-        self.stack.thumbs.retain(|id, _| ids.contains(id));
+        let all: Vec<Spot> = layers.iter().flat_map(|l| l.paintings()).map(|(spot, ..)| spot).collect();
+        self.stack.thumbs.retain(|spot, _| all.contains(spot));
+    }
+
+    /// Its small picture, and a large one when it is wanted alone.
+    fn show_mask(&mut self, e: &mut wgpu::CommandEncoder, spot: Spot, mask: Option<&Tex>, solo: Option<Seen>, n: u32) {
+        let mask = mask.cloned().unwrap_or_else(|| self.white.clone());
+        let thumb = self.gpu.square(48, wgpu::TextureFormat::Rgba8Unorm);
+        self.stack.thumbs.entry(spot).or_insert(thumb);
+        if let Some(t) = self.stack.thumbs.get(&spot) {
+            self.small(e, &mask, t);
+        }
+        if solo == Some(Seen::One(spot)) {
+            self.keep_solo(e, &mask, n);
+        }
+    }
+
+    fn keep_solo(&mut self, e: &mut wgpu::CommandEncoder, mask: &Tex, n: u32) {
+        let mask = if mask.texture.format() == MASK { mask.clone() } else { self.alike(e, mask, n) };
+        let to = self.gpu.square(n, MASK);
+        self.gpu.copy(e, &mask, &to);
+        self.stack.solo = Some(to);
+    }
+
+    /// The same mask in the format of all the others.
+    fn alike(&mut self, e: &mut wgpu::CommandEncoder, mask: &Tex, n: u32) -> Tex {
+        if mask.texture.width() == 1 {
+            return self.wide(e, mask, n);
+        }
+        let mut own = [mask.clone(), self.black.clone()];
+        let same = Filter { values: [0.0, 1.0, 0.0, 0.0], ..Filter::new(FilterKind::Blur) };
+        self.filter_as(e, &same, LEVEL, &mut own, true, n);
+        let [out, _] = own;
+        out
     }
 
     fn small(&self, e: &mut wgpu::CommandEncoder, from: &Tex, to: &Tex) {
@@ -420,8 +523,8 @@ impl Engine {
     }
 
     /// A small picture of the mask of a layer.
-    pub fn thumb(&self, layer: u64) -> Option<&Tex> {
-        self.stack.thumbs.get(&layer)
+    pub fn thumb(&self, mask: Spot) -> Option<&Tex> {
+        self.stack.thumbs.get(&mask)
     }
 
     pub fn is_paint(layer: &Layer) -> bool {

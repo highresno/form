@@ -110,6 +110,28 @@ impl Project {
         self.layers.iter_mut().find(|l| l.id == id)
     }
 
+    /// The layer that `spot` lies on, or in.
+    pub fn layer_of(&self, spot: Spot) -> Option<&Layer> {
+        match spot {
+            Spot::Content(id) | Spot::Master(id) => self.layer(id),
+        }
+    }
+
+    pub fn cover(&self, spot: Spot) -> Option<&Cover> {
+        self.layers.iter().find_map(|l| l.cover(spot))
+    }
+
+    pub fn cover_mut(&mut self, spot: Spot) -> Option<&mut Cover> {
+        self.layers.iter_mut().find_map(|l| l.cover_mut(spot))
+    }
+
+    pub fn strokes_mut(&mut self, spot: Spot) -> Option<&mut Vec<Arc<Stroke>>> {
+        match spot {
+            Spot::Content(id) => self.layer_mut(id).map(|l| &mut l.strokes),
+            _ => self.cover_mut(spot).map(|c| &mut c.strokes),
+        }
+    }
+
     /// A place for new layers: over the one that is chosen, or on top.
     pub fn add_layers(&mut self, layers: Vec<Layer>, over: Option<u64>) -> Option<u64> {
         let mut at =

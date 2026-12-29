@@ -10,10 +10,11 @@ mod view;
 
 pub use gpu::{Gpu, Tex};
 pub use library::{Entry, Library, Pictures};
+pub use stack::Seen;
 pub use view::{Around, Channel, Line, Look, Mode, Scene, View};
 
 use app_mesh::Bvh;
-use app_project::{Bake, Model, Project, Stroke, Surface};
+use app_project::{Bake, Model, Project, Spot, Stroke, Surface};
 use glam::{Vec2, Vec3};
 use gpu::{GpuCorner, Pass, SCREEN, Slot, Way};
 use std::collections::HashMap;
@@ -128,7 +129,7 @@ pub struct Engine {
     skin: Option<Skin>,
     pub maps: Option<Maps>,
     baking: Option<bake::Baking>,
-    painted: HashMap<u64, paint::Painted>,
+    painted: HashMap<Spot, paint::Painted>,
     live: Option<paint::Live>,
     stack: stack::Stack,
     shown: view::Shown,
@@ -367,7 +368,7 @@ impl Engine {
     }
 
     /// Brings the textures up to what the project says. `live` is the stroke he is making now. True: there is more to do.
-    pub fn update(&mut self, project: &Project, live: Option<(u64, &Stroke)>, solo: Option<u64>) -> bool {
+    pub fn update(&mut self, project: &Project, live: Option<(Spot, &Stroke)>, solo: Option<Seen>) -> bool {
         if self.maps.is_none() {
             return false;
         }

@@ -91,6 +91,8 @@ pub struct Look {
     /// How much shows of lines behind the model.
     pub behind: f32,
     pub checker: f32,
+    /// Colour where the mask that is alone hides, and how strongly.
+    pub hidden: [f32; 4],
     /// How far lines are brought towards the eye, as part of the size of the model.
     pub lift: f32,
 }
@@ -107,6 +109,7 @@ impl Default for Look {
             island: None,
             behind: 0.12,
             checker: 24.0,
+            hidden: [0.0; 4],
             lift: 0.002,
         }
     }
@@ -318,6 +321,9 @@ impl Engine {
         let chosen = |c: Option<u32>| c.map_or(-1.0, |c| c as f32);
         let lift = if flat { 0.0 } else { look.lift };
         n[28..32].copy_from_slice(&[chosen(look.part), chosen(look.island), look.checker, lift]);
+        if self.stack.solo.is_some() {
+            n[32..36].copy_from_slice(&look.hidden);
+        }
         let Some((_, still, still_count)) = &self.shown.lines else { return };
         let empty = gpu.list::<u32>(&[]);
         let triangles = self.ground.as_ref().map_or(&empty, |g| &g.triangles);

@@ -12,6 +12,12 @@ pub struct Settings {
     /// The picture the brush stamps. None: a round one.
     pub tip: Option<app_project::Tip>,
     pub color: [f32; 3],
+    /// What X changes the colour with.
+    pub back: [f32; 3],
+    /// Where a mask hides, that is coloured while he works on it: whether, how strongly, and the colour.
+    pub overlay: bool,
+    pub overlay_strength: f32,
+    pub overlay_color: [f32; 3],
     /// Size of the area the retopo tools work on, as part of the model.
     pub reach: f32,
     /// How far around a point that is moved the others follow.
@@ -36,6 +42,10 @@ impl Default for Settings {
             brush: [0.05, 0.6, 1.0, 0.0],
             tip: None,
             color: [0.93, 0.92, 0.88],
+            back: [0.08, 0.08, 0.09],
+            overlay: true,
+            overlay_strength: 0.5,
+            overlay_color: app_ui_kit::tokens::OVERLAY,
             reach: 0.08,
             move_reach: 0.0,
             finer: 1.6,

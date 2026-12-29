@@ -5,10 +5,9 @@ use super::retopo::ends;
 use crate::app::App;
 use app_labels::{label, of};
 use app_project::{Blend, Decal, Filter, FilterKind, Layer, LayerKind, Mask, MaskKind, MaskMode, PatternKind};
-use app_ui_kit::tokens;
 use app_ui_kit::{
-    Did, Pick, Row, Spec, button, chip, color_field, dropdown, heading, icon_button_at, list_row, menu_heading,
-    menu_row, menu_under, toggle, value, words,
+    Did, Pick, Row, Spec, chip, color_field, dropdown, heading, icon_button_at, list_row, menu_heading, menu_row,
+    menu_under, toggle, value, words,
 };
 use egui::{Rect, Ui, vec2};
 
@@ -237,26 +236,6 @@ impl App {
         for i in 0..layer.mask_filters.len() {
             self.one_filter(ui, layer, On::Mask, i);
         }
-        if layer.kind != LayerKind::Paint {
-            self.painted_mask(ui, layer);
-        }
-    }
-
-    fn painted_mask(&mut self, ui: &mut Ui, layer: &Layer) {
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.add_space(tokens::SPACE_2);
-            ui.spacing_mut().item_spacing.x = tokens::SPACE_1;
-            for (code, hidden) in [("layer.hide_all", true), ("layer.show_all", false)] {
-                if button(ui, None, label(code), true).clicked() {
-                    self.change(Did::Done, code, layer.id, |l| {
-                        l.hidden_first = hidden;
-                        l.strokes.retain(|s| s.to != app_project::StrokeTo::Mask);
-                    });
-                }
-            }
-        });
-        ui.add_space(6.0);
     }
 
     fn one_mask(&mut self, ui: &mut Ui, layer: &Layer, i: usize, mask: &Mask) {

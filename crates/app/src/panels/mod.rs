@@ -1,12 +1,14 @@
 //! What stands to the right: the list, and what is chosen in it.
 
 mod bake;
+mod covers;
 mod layers;
 mod masks;
 mod retopo;
 mod uv;
 
 use crate::app::{App, Workspace};
+pub use covers::INK;
 use egui::{ScrollArea, Ui};
 pub use layers::name_of;
 

@@ -224,7 +224,7 @@ pub struct MorePattern {
     pub range: [f32; 2],
 }
 
-/// Where a stroke goes.
+/// Where a stroke went in files of the first format. Now it lies with what it was painted on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StrokeTo {
@@ -251,6 +251,7 @@ pub struct Tip {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Stroke {
+    #[serde(skip_serializing)]
     pub to: StrokeTo,
     pub erase: bool,
     pub color: [f32; 3],
@@ -303,9 +304,68 @@ pub struct Layer {
     /// On the finished mask.
     pub mask_filters: Vec<Filter>,
     pub strokes: Vec<Arc<Stroke>>,
-    /// Painted masks begin with everything showing, or nothing.
+    /// Over all that the layer does: its content, filters and masks.
+    pub master: Cover,
+    /// From files of the first format.
+    #[serde(skip_serializing)]
     pub hidden_first: bool,
 }
+
+/// A mask painted by hand. White shows, black hides. All masks have this in them, so that they work alike.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Cover {
+    pub on: bool,
+    /// It begins black, not white.
+    pub black: bool,
+    /// Each lays the grey in its colour on what was there.
+    pub strokes: Vec<Arc<Stroke>>,
+    pub invert: bool,
+    /// How much it hides where it is black.
+    pub density: f32,
+    /// How soft the edge is, and how far it is moved out, both as part of the size of the model.
+    pub feather: f32,
+    pub expand: f32,
+}
+
+impl Default for Cover {
+    fn default() -> Self {
+        Self { on: true, black: false, strokes: Vec::new(), invert: false, density: 1.0, feather: 0.0, expand: 0.0 }
+    }
+}
+
+impl Cover {
+    /// Nothing is hidden by it.
+    pub fn is_white(&self) -> bool {
+        !self.on || self.density <= 0.0 || self.strokes.is_empty() && self.black == self.invert
+    }
+
+    pub fn fill(&mut self, black: bool) {
+        self.strokes.clear();
+        (self.black, self.invert) = (black, false);
+    }
+
+    /// As new, with nothing painted and nothing set.
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// Something that can be painted on, by the number of what it belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Spot {
+    Content(u64),
+    Master(u64),
+}
+
+impl Spot {
+    pub fn is_mask(self) -> bool {
+        !matches!(self, Self::Content(_))
+    }
+}
+
+/// What has been painted on one spot, and whether it began black.
+pub type Painting<'a> = (Spot, &'a [Arc<Stroke>], bool);
 
 impl Default for Layer {
     fn default() -> Self {
@@ -336,6 +396,7 @@ impl Default for Layer {
             filters: Vec::new(),
             mask_filters: Vec::new(),
             strokes: Vec::new(),
+            master: Cover::default(),
             hidden_first: false,
         }
     }
@@ -367,7 +428,38 @@ impl Layer {
         }
     }
 
-    pub fn has_painted_mask(&self) -> bool {
-        self.hidden_first || self.strokes.iter().any(|s| s.to == StrokeTo::Mask)
+    pub fn paintings(&self) -> Vec<Painting<'_>> {
+        vec![
+            (Spot::Content(self.id), &self.strokes, false),
+            (Spot::Master(self.id), &self.master.strokes, self.master.black),
+        ]
+    }
+
+    pub fn cover(&self, spot: Spot) -> Option<&Cover> {
+        match spot {
+            Spot::Master(id) if id == self.id => Some(&self.master),
+            _ => None,
+        }
+    }
+
+    pub fn cover_mut(&mut self, spot: Spot) -> Option<&mut Cover> {
+        match spot {
+            Spot::Master(id) if id == self.id => Some(&mut self.master),
+            _ => None,
+        }
+    }
+
+    /// In the first format the strokes on the mask lay among the others, and only hid or showed again.
+    pub(crate) fn renew(&mut self) {
+        self.master.black |= std::mem::take(&mut self.hidden_first);
+        let (mask, own): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.strokes).into_iter().partition(|s| s.to == StrokeTo::Mask);
+        self.strokes = own;
+        self.master.strokes.extend(mask.into_iter().map(|s| {
+            let mut s = Arc::unwrap_or_clone(s);
+            s.color = [f32::from(u8::from(!s.erase)); 3];
+            (s.to, s.erase) = (StrokeTo::Content, false);
+            Arc::new(s)
+        }));
     }
 }

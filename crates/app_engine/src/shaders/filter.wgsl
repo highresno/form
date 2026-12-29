@@ -230,6 +230,25 @@ fn change(at: vec2f, is_mask: bool) -> Px {
             }
             o = Px(sum.a / all, sum.b / all);
         }
+        case 30u: {
+            // The edge of a mask moved out, or in below zero. Rings around the place, the outer one the densest.
+            let world = abs(v.x);
+            let reach = world / u.pixel;
+            var best = own.a.r;
+            let far = world * 1.6 + u.pixel * 4.;
+            for (var ring = 1; ring <= 4; ring++) {
+                let n = ring * 12;
+                for (var i = 0; i < n; i++) {
+                    let a = (f32(i) + f32(ring) * .5) / f32(n) * 6.2831853;
+                    let q = at + vec2f(cos(a), sin(a)) * reach * f32(ring) * .25;
+                    if (belongs(q, P, far) < .5) { continue; }
+                    let x = between(q).a.r;
+                    best = select(min(best, x), max(best, x), v.x > 0.);
+                }
+            }
+            o.a = vec4f(best);
+        }
+        case 31u: { o.a = mix(vec4f(1.), select(own.a, 1. - own.a, v.x > .5), v.y); }
         default: {}
     }
     return mixed(own, o, u.opacity);

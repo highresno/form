@@ -6,7 +6,7 @@ use crate::work::Shaped;
 use app_engine::Line;
 use app_labels::label;
 use app_mesh::{Bvh, NONE};
-use app_project::{Layer, LayerKind, Stroke, StrokeTo};
+use app_project::{Layer, LayerKind, Spot, Stroke};
 use app_retopo::steps::{self, Step};
 use app_ui_kit::tokens;
 use app_uv::Place;
@@ -141,7 +141,7 @@ pub enum Hold {
     },
     Island(crate::islands::Held),
     Paint {
-        layer: u64,
+        spot: Spot,
         stroke: Stroke,
     },
     Decal(crate::decals::Held),
@@ -467,9 +467,9 @@ impl App {
             Hold::Island(held) => {
                 self.hold = Hold::Island(self.pull_island(held, to, ui.input(|i| i.modifiers.command)));
             }
-            Hold::Paint { layer, mut stroke } => {
+            Hold::Paint { spot, mut stroke } => {
                 self.paint_along(eye, from, to, flat, &mut stroke, pressure(ui));
-                self.hold = Hold::Paint { layer, stroke };
+                self.hold = Hold::Paint { spot, stroke };
                 self.last_painted = Some(to);
             }
             Hold::Decal(held) => {
@@ -534,15 +534,15 @@ impl App {
             Hold::Point { by, .. } if by != Vec3::ZERO => self.end_step("done.move"),
             Hold::Island(held) => self.release_island(&held),
             Hold::Decal(_) => self.release_decal(),
-            Hold::Paint { layer, stroke } => {
-                let name = match (stroke.to, stroke.erase) {
-                    (StrokeTo::Mask, _) => "done.paint_mask",
+            Hold::Paint { spot, stroke } => {
+                let name = match (spot.is_mask(), stroke.erase) {
+                    (true, _) => "done.paint_mask",
                     (_, true) => "done.erase",
                     _ => "done.paint",
                 };
                 self.edit(name, |p| {
-                    if let Some(l) = p.layer_mut(layer) {
-                        l.strokes.push(Arc::new(stroke));
+                    if let Some(all) = p.strokes_mut(spot) {
+                        all.push(Arc::new(stroke));
                     }
                 });
             }
@@ -603,33 +603,44 @@ impl App {
             self.say("eyeoff", label("note.hidden_layer").to_owned());
             return;
         }
-        let to = if layer.kind == LayerKind::Paint { StrokeTo::Content } else { StrokeTo::Mask };
-        if to == StrokeTo::Mask && !erase && !layer.has_painted_mask() {
-            self.say("mask", label("note.shows_all").to_owned());
-            return;
+        // Only a layer of paint can be painted itself. On the others the brush is for the mask.
+        if self.chosen.mask.is_none() && layer.kind != LayerKind::Paint {
+            self.choose_mask(Some(Spot::Master(layer.id)));
         }
+        let spot = self.chosen.mask.unwrap_or(Spot::Content(layer.id));
+        let (color, erase, count) = match layer.cover(spot) {
+            Some(c) => {
+                if !c.on {
+                    self.say("eyeoff", label("note.mask_off").to_owned());
+                    return;
+                }
+                let grey = self.ink[usize::from(erase)];
+                ([if c.invert { 1.0 - grey } else { grey }; 3], false, c.strokes.len())
+            }
+            None => (self.settings.color, erase, layer.strokes.len()),
+        };
         let [_, hardness, flow, grain] = self.settings.brush;
         let side = eye.map_or(Vec3::ZERO, |e| e.towards(self.hover.at.map_or(Vec3::ZERO, |p| p.0)));
         let mut stroke = Stroke {
-            to,
             erase,
-            color: self.settings.color,
+            color,
             radius: self.reach(),
             hardness,
             flow,
             grain,
             tip: self.settings.tip.clone(),
-            seed: (project.next_id as u32).wrapping_mul(7).wrapping_add(layer.strokes.len() as u32 * 13) % 997,
+            seed: (project.next_id as u32).wrapping_mul(7).wrapping_add(count as u32 * 13) % 997,
             points: Vec::new(),
             side,
             mirror: self.mirror,
+            ..Stroke::default()
         };
         let start = self.last_painted.filter(|_| ui.input(|i| i.modifiers.shift)).unwrap_or(at);
         let flat_view = self.flat_now;
         let flat = move |p: Pos2| flat_view.map_or(Vec2::splat(-1.0), |f| f.uv(p));
         self.paint_along(eye, start, at, &flat, &mut stroke, pressure(ui));
         self.last_painted = Some(at);
-        self.hold = Hold::Paint { layer: layer.id, stroke };
+        self.hold = Hold::Paint { spot, stroke };
     }
 
     fn paint_along(

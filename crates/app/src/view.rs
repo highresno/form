@@ -11,8 +11,8 @@ use app_project::mirrors;
 use app_retopo::steps::Step;
 use app_ui_kit::tokens::{self, Type};
 use app_ui_kit::{
-    Pick, Spec, chip, color_field, dropdown, icon_button, icon_button_at, menu_heading, menu_row, menu_under,
-    segmented, separator, text, tool_button, value_small,
+    Pick, Spec, chip, dropdown, icon_button, icon_button_at, menu_heading, menu_row, menu_under, segmented, separator,
+    text, tool_button, value_small,
 };
 use egui::{Align2, Color32, Key, PointerButton, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
 use glam::{Mat4, Vec3};
@@ -284,6 +284,12 @@ impl App {
             Workspace::Bake => (look.mode, look.channel) = (Mode::Map, self.map),
             Workspace::Paint => {
                 (look.mode, look.channel) = self.channel.map_or((Mode::Finished, Channel::Color), |c| (Mode::Map, c));
+                if self.sees_alone() {
+                    (look.mode, look.channel) = (Mode::Map, Channel::Mask);
+                } else if self.has_overlay() {
+                    let [r, g, b] = self.settings.overlay_color;
+                    look.hidden = [r, g, b, self.settings.overlay_strength];
+                }
             }
         }
         look
@@ -567,7 +573,7 @@ impl App {
             return;
         }
         let mut look = self.look();
-        if self.workspace == Workspace::Paint && self.channel.is_none() {
+        if self.workspace == Workspace::Paint && look.mode == Mode::Finished {
             (look.mode, look.channel) = (Mode::Map, Channel::Color);
         }
         let mut more = Vec::new();
@@ -767,15 +773,7 @@ impl App {
             return;
         }
         ui.add_space(4.0);
-        let is_paint = self
-            .project()
-            .and_then(|p| Some(p.layer(self.chosen.layer?)?.kind == app_project::LayerKind::Paint))
-            .unwrap_or(true);
-        if is_paint {
-            let (rect, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
-            color_field(ui, rect, "brush", &mut self.settings.color);
-            ui.add_space(4.0);
-        }
+        self.brush_colors(ui);
         self.brush_menu(ui);
         ui.add_space(4.0);
         let has_tip = self.settings.tip.is_some();

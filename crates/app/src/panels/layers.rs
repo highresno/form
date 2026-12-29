@@ -4,7 +4,7 @@ use super::retopo::ends;
 use super::scroll;
 use crate::app::App;
 use app_labels::{find, label, of};
-use app_project::{FilterKind, Layer, LayerKind, Project};
+use app_project::{FilterKind, Layer, LayerKind, Project, Spot};
 use app_ui_kit::tokens;
 use app_ui_kit::{Row, icon, icon_button_at, list_row, menu_heading, menu_row, menu_under, name_field};
 use egui::{Color32, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -23,6 +23,10 @@ pub fn name_of(layer: &Layer) -> String {
 impl App {
     /// After undo the layer may be gone.
     pub fn choose_a_layer(&mut self, project: &Project) {
+        let layer = self.chosen.layer;
+        if self.chosen.mask.is_some_and(|m| project.layer_of(m).is_none_or(|l| Some(l.id) != layer)) {
+            self.choose_mask(None);
+        }
         if self.chosen.layer.is_none_or(|id| project.layer(id).is_none()) {
             self.chosen.layer = project.layers.last().map(|l| l.id);
         }
@@ -30,10 +34,12 @@ impl App {
 
     pub fn layer_side(&mut self, ui: &mut Ui, project: &Project) {
         let Some(layer) = self.chosen.layer.and_then(|id| project.layer(id)).cloned() else { return };
-        egui::ScrollArea::vertical()
-            .id_salt(("layer side", layer.id))
-            .auto_shrink([false, false])
-            .show(ui, |ui| self.layer_values(ui, &layer));
+        egui::ScrollArea::vertical().id_salt(("layer side", layer.id)).auto_shrink([false, false]).show(ui, |ui| {
+            match self.chosen.mask.and_then(|spot| Some((spot, layer.cover(spot)?.clone()))) {
+                Some((spot, cover)) => self.cover_values(ui, spot, &cover),
+                None => self.layer_values(ui, &layer),
+            }
+        });
     }
 
     pub fn layer_head(&mut self, ui: &mut Ui, project: &Project) {
@@ -100,6 +106,10 @@ impl App {
                 self.edit("done.layer", |p| p.layer_mut(id).into_iter().for_each(|l| l.on = !l.on));
             }
             self.layer_pictures(ui, layer, at(43.0), at(72.0));
+            self.drop_mask(ui, layer, r.rect);
+            if r.clicked() {
+                self.choose_mask(None);
+            }
             if r.clicked() && !on {
                 self.chosen.layer = Some(layer.id);
                 self.chosen.open = [None; 3];
@@ -137,6 +147,7 @@ impl App {
                 }
             }
         }
+        self.end_mask_drag(ui);
         if let Some((id, to)) = moved {
             self.chosen.layer = Some(id);
             self.edit("done.order", |p| {
@@ -172,17 +183,14 @@ impl App {
                 icon(ui.painter(), name, what.center(), tokens::ICON_SMALL, tokens::TEXT_MUTED);
             }
         }
-        let has_mask = layer.decal.is_some()
-            || !layer.masks.is_empty()
-            || layer.has_painted_mask()
-            || layer.kind == LayerKind::Paint;
-        let thumb = self.thumbs.of(&self.engine, &self.render, layer.id).filter(|_| has_mask);
-        if let Some(id) = thumb {
-            let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-            ui.painter().image(id, mask, uv, Color32::WHITE.gamma_multiply(faded));
-        } else {
-            ui.painter().rect_filled(mask, tokens::RADIUS_SMALL, Color32::WHITE.gamma_multiply(0.85 * faded));
+        let r = ui.interact(what, ui.scope_id().with(("content", layer.id)), egui::Sense::click());
+        if r.clicked() {
+            self.chosen.layer = Some(layer.id);
+            self.choose_mask(None);
         }
-        ui.painter().rect_stroke(mask, tokens::RADIUS_SMALL, edge, StrokeKind::Inside);
+        if self.chosen.layer == Some(layer.id) && self.chosen.mask.is_none() {
+            super::covers::chosen_edge(ui, what);
+        }
+        self.cover_picture(ui, layer, Spot::Master(layer.id), mask);
     }
 }

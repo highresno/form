@@ -71,6 +71,8 @@ pub const VALUE_WIDTH: f32 = 104.0;
 pub const SHELF: f32 = 178.0;
 pub const CARD: [f32; 2] = [90.0, 112.0];
 pub const THUMB: f32 = 26.0;
+/// Over what a mask hides, until he picks another.
+pub const OVERLAY: [f32; 3] = [1.0, 0.0, 0.0];
 pub const SWITCH: [f32; 2] = [32.0, 18.0];
 pub const PROGRESS: f32 = 3.0;
 pub const PICKER: [f32; 2] = [220.0, 150.0];

@@ -6,8 +6,8 @@ struct View {
     window: vec4f,
     // a part that stands out, an island that stands out, tiles of the checker, how far lines are lifted
     chosen: vec4f,
-    // 2D: offset and scale
-    flat_: vec4f,
+    // where a mask hides: a colour, and how much of it
+    hidden: vec4f,
 }
 struct Tri { a: vec3f, part: u32, b: vec3f, na: u32, c: vec3f, nb: u32, nc: u32, x: u32, y: u32, z: u32 }
 struct Line { a: vec3f, width: f32, b: vec3f, color: u32 }
@@ -111,6 +111,12 @@ fn checker(uv: vec2f, tint: vec3f) -> vec3f {
     let line = max(smoothstep(1. - 2.5 * max(w.x, .02), 1., f.x), smoothstep(1. - 2.5 * max(w.y, .02), 1., f.y));
     return tint * v * (1. - line * .25);
 }
+/// Coloured where the mask hides.
+fn red(c: vec3f, at: vec2i) -> vec3f {
+    if (u.hidden.a <= 0.) { return c; }
+    let hides = 1. - clamp(textureLoad(solo, at, 0).r, 0., 1.);
+    return mix(c, u.hidden.rgb, hides * u.hidden.a);
+}
 @fragment fn shade(v: V, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     var N = normalize(v.N);
     N = select(-N, N, front);
@@ -135,6 +141,7 @@ fn checker(uv: vec2f, tint: vec3f) -> vec3f {
         case 4u: { c = clay(mix(vec3f(.6), paint_of(part), .5), N, v.P); }
         default: { c = clay(vec3f(.6, .6, .63), N, v.P); }
     }
+    c = red(c, at);
     let is_chosen = part == u.chosen.x || (island == u.chosen.y && mode == 3u);
     c = mix(c, vec3f(.62, .45, 1.), select(0., .16, is_chosen));
     return vec4f(c, 1.);
@@ -179,7 +186,7 @@ struct F { @builtin(position) at: vec4f, @location(0) uv: vec2f }
 @fragment fn paper(f: F) -> @location(0) vec4f {
     let size = vec2f(textureDimensions(bp));
     let at = vec2i(clamp(f.uv * size, vec2f(0.), size - 1.));
-    let c = channel(u32(u.show.y), f.uv, at);
+    let c = red(channel(u32(u.show.y), f.uv, at), at);
     let is_there = textureLoad(bp, at, 0).w > .5 && u.show.y >= 0. && u.show.x > .5;
     return vec4f(select(vec3f(.094, .094, .106), c, is_there), 1.);
 }

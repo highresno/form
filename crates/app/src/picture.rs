@@ -1,6 +1,7 @@
 //! A picture of the model on the screen. It is only drawn again when something in it has changed.
 
 use app_engine::{Engine, Scene, Tex, View};
+use app_project::Spot;
 use eframe::egui_wgpu::RenderState;
 use egui::TextureId;
 use std::collections::HashMap;
@@ -65,13 +66,13 @@ fn put(render: &RenderState, tex: &Tex, id: &mut Option<TextureId>) {
 /// The small pictures of the masks in the layer list.
 #[derive(Default)]
 pub struct Thumbs {
-    all: HashMap<u64, (wgpu::Texture, Option<TextureId>)>,
+    all: HashMap<Spot, (wgpu::Texture, Option<TextureId>)>,
 }
 
 impl Thumbs {
-    pub fn of(&mut self, engine: &Engine, render: &RenderState, layer: u64) -> Option<TextureId> {
-        let tex = engine.thumb(layer)?;
-        let own = self.all.entry(layer).or_insert_with(|| (tex.texture.clone(), None));
+    pub fn of(&mut self, engine: &Engine, render: &RenderState, mask: Spot) -> Option<TextureId> {
+        let tex = engine.thumb(mask)?;
+        let own = self.all.entry(mask).or_insert_with(|| (tex.texture.clone(), None));
         if own.1.is_none() || own.0 != tex.texture {
             own.0 = tex.texture.clone();
             put(render, tex, &mut own.1);
