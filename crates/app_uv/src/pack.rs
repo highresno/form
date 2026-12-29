@@ -81,16 +81,41 @@ fn turned(p: Vec2, size: Vec2, turn: u8) -> Vec2 {
     }
 }
 
-/// The turn where most edges are level or upright, and the box is small.
+/// The turn where most of the border is level or upright, and the box is small.
 fn upright(mut corners: Vec<Vec<Vec2>>) -> Shape {
-    let mut sum = Vec2::ZERO;
+    let key = |p: Vec2| [(p.x * 1e5).round() as i64, (p.y * 1e5).round() as i64];
+    let size = corners.iter().flatten().fold(0.0f32, |m, p| m.max(p.abs().max_element())).max(1e-9);
+    let mut border: std::collections::HashMap<[[i64; 2]; 2], (Vec2, u32)> = std::collections::HashMap::new();
     for c in &corners {
         for i in 0..c.len() {
-            let d = c[(i + 1) % c.len()] - c[i];
-            sum += Vec2::from_angle(4.0 * d.y.atan2(d.x)) * d.length();
+            let (p, q) = (c[i], c[(i + 1) % c.len()]);
+            let (a, b) = (key(p / size), key(q / size));
+            border.entry(if a < b { [a, b] } else { [b, a] }).or_insert((q - p, 0)).1 += 1;
         }
     }
-    let first = -sum.y.atan2(sum.x) / 4.0;
+    // One pile for each degree of a quarter turn; the tallest wins.
+    let mut piles = [0.0f32; 90];
+    let quarter = std::f32::consts::FRAC_PI_2;
+    let edges: Vec<(f32, f32)> = border
+        .values()
+        .filter(|(d, n)| *n == 1 && d.length() > 0.0)
+        .map(|(d, _)| (d.y.atan2(d.x).rem_euclid(quarter), d.length()))
+        .collect();
+    for (a, long) in &edges {
+        let at = (a / quarter * 90.0) as usize % 90;
+        [(89, 0.6), (0, 1.0), (1, 0.6)].iter().for_each(|(o, w)| piles[(at + o) % 90] += long * w);
+    }
+    let top = (0..90).max_by(|a, b| piles[*a].total_cmp(&piles[*b])).unwrap_or(0);
+    let middle = (top as f32 + 0.5) / 90.0 * quarter;
+    let (mut off, mut all) = (0.0, 1e-9);
+    for (a, long) in &edges {
+        let d = (a - middle + quarter / 2.0).rem_euclid(quarter) - quarter / 2.0;
+        if d.abs() < 0.035 {
+            off += d * long;
+            all += long;
+        }
+    }
+    let first = -(middle + off / all);
     let size_at = |angle: f32| {
         let turn = Vec2::from_angle(angle);
         let (low, high) = corners

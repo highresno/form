@@ -22,8 +22,10 @@ fn main() {
         project.bake.rays = rays.parse().unwrap();
     }
     let tree = Bvh::new(&model.source.points, &model.source.triangles);
-    let pieces: Vec<Arc<app_retopo::Piece>> =
-        (0..model.source.parts.len()).into_par_iter().map(|i| Arc::new(app_retopo::Piece::new(&model.source, i))).collect();
+    let pieces: Vec<Arc<app_retopo::Piece>> = (0..model.source.parts.len())
+        .into_par_iter()
+        .map(|i| Arc::new(app_retopo::Piece::new(&model.source, i)))
+        .collect();
     let parts: Vec<_> = Laying::all(&project.retopo, &model, &pieces)
         .par_iter()
         .map(|l| lay_part(&pieces[l.part as usize], l).map(Arc::new))
@@ -45,14 +47,20 @@ fn main() {
         image::save_buffer(out.join(name), bytes, w, h, image::ColorType::Rgba8).unwrap();
     };
     let n = project.bake.size;
-    for (name, c) in [("normal", Channel::BakedNormal), ("shade", Channel::Shade), ("edges", Channel::Edges), ("thickness", Channel::Thickness)] {
+    for (name, c) in [
+        ("normal", Channel::BakedNormal),
+        ("shade", Channel::Shade),
+        ("edges", Channel::Edges),
+        ("thickness", Channel::Thickness),
+    ] {
         png(&format!("baked-{name}.png"), &engine.read_baked(c).unwrap(), n, n);
     }
     let shelf = shelf();
     let mut view = View::default();
     let turn = std::env::var("TURN").ok().and_then(|t| t.parse().ok()).unwrap_or(-55.0f32).to_radians();
     let eye = model.middle + Vec3::new(turn.cos(), turn.sin(), 0.5).normalize() * model.size * 2.1;
-    let clip = Mat4::perspective_rh(0.6, 1.0, model.size * 0.1, model.size * 10.0) * Mat4::look_at_rh(eye, model.middle, Vec3::Z);
+    let clip = Mat4::perspective_rh(0.6, 1.0, model.size * 0.1, model.size * 10.0)
+        * Mat4::look_at_rh(eye, model.middle, Vec3::Z);
     let mut draw = |engine: &mut Engine, name: &str, look: Look| {
         let scene = Scene {
             size: [900, 900],

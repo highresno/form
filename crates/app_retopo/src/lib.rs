@@ -17,6 +17,7 @@ use app_mesh::{Bvh, NONE, QuadMesh, Source};
 use glam::{DVec3, Vec3};
 use serde::{Deserialize, Serialize};
 pub use solve::Solver;
+use std::sync::{Arc, Mutex};
 pub use steps::Step;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -41,9 +42,59 @@ pub struct Piece {
     pub points: Vec<Vec3>,
     pub triangles: Vec<[u32; 3]>,
     pub tree: Bvh,
+    /// The same surface with fewer triangles, kept for as long as the same edges are sharp.
+    light: Mutex<Option<(f32, Arc<Light>)>>,
+}
+
+/// Fine enough for this many quads.
+const LIGHT_QUADS: u32 = 2200;
+
+struct Light {
+    surf: surf::Surf,
+    tree: Bvh,
+    triangles: Vec<[u32; 3]>,
+}
+
+impl Light {
+    fn new(piece: &Piece, sharp: f32) -> Self {
+        let clock = std::time::Instant::now();
+        let edge = (piece.area() / 30000.0).sqrt();
+        let mut s = piece.surf(sharp);
+        s.drop_small_sharp(edge * 3.0);
+        s.find_corners(edge);
+        s.size = even::sizes(&s, edge, edge * 0.7, 0.5);
+        let ground = even::Ground {
+            tree: &piece.tree,
+            triangles: &piece.triangles,
+            size: s.size[..piece.points.len()].iter().map(|x| *x as f32).collect(),
+        };
+        log::debug!("light from {} {:?}", s.f.len(), clock.elapsed());
+        even::even_out(&mut s, &ground, 1);
+        log::debug!("light {} {:?}", s.f.len(), clock.elapsed());
+        let points: Vec<Vec3> = s.p.iter().map(|p| p.as_vec3()).collect();
+        let tree = Bvh::new(&points, &s.f);
+        Self { triangles: s.f.clone(), tree, surf: s }
+    }
 }
 
 impl Piece {
+    fn surf(&self, sharp: f32) -> surf::Surf {
+        let points: Vec<DVec3> = self.points.iter().map(|p| p.as_dvec3()).collect();
+        let mut s = surf::Surf::new(points, self.triangles.clone());
+        s.find_sharp(f64::from(sharp));
+        s
+    }
+
+    fn light(&self, sharp: f32) -> Arc<Light> {
+        let mut kept = self.light.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, l)) = kept.as_ref().filter(|(s, _)| *s == sharp) {
+            return l.clone();
+        }
+        let light = Arc::new(Light::new(self, sharp));
+        *kept = Some((sharp, light.clone()));
+        light
+    }
+
     pub fn new(source: &Source, part: usize) -> Self {
         let p = &source.parts[part];
         let mut number = vec![NONE; source.points.len()];
@@ -62,7 +113,7 @@ impl Piece {
             })
             .collect();
         let tree = Bvh::new(&points, &triangles);
-        Self { points, triangles, tree }
+        Self { points, triangles, tree, light: Mutex::default() }
     }
 
     pub fn bounds(&self) -> [Vec3; 2] {
@@ -89,7 +140,7 @@ impl Piece {
             })
             .collect();
         let tree = Bvh::new(&points, &triangles);
-        Self { points, triangles, tree }
+        Self { points, triangles, tree, light: Mutex::default() }
     }
 
     pub fn area(&self) -> f64 {
@@ -202,9 +253,8 @@ fn lay(piece: &Piece, part: u32, settings: &Settings, steps: &[Step]) -> Option<
     }
     let quad = (area / f64::from(settings.quads.max(4))).sqrt();
     // Everything is measured in quads from here on.
-    let points: Vec<DVec3> = piece.points.iter().map(|p| p.as_dvec3()).collect();
-    let mut s = surf::Surf::new(points, piece.triangles.clone());
-    s.find_sharp(f64::from(settings.sharp));
+    let light = (piece.triangles.len() > 90_000 && settings.quads <= LIGHT_QUADS).then(|| piece.light(settings.sharp));
+    let mut s = light.as_ref().map_or_else(|| piece.surf(settings.sharp), |l| l.surf.clone());
     s.drop_small_sharp(quad * 1.5);
     s.find_corners(quad * 0.3);
     let detail = f64::from(settings.detail.clamp(0.0, 1.0));
@@ -213,9 +263,9 @@ fn lay(piece: &Piece, part: u32, settings: &Settings, steps: &[Step]) -> Option<
     let shortest = quad * (0.34 - 0.26 * detail);
     s.size = even::sizes(&s, quad * coarse, shortest, 0.5);
     let ground = even::Ground {
-        tree: &piece.tree,
-        triangles: &piece.triangles,
-        size: s.size[..piece.points.len()].iter().map(|x| *x as f32).collect(),
+        tree: light.as_ref().map_or(&piece.tree, |l| &l.tree),
+        triangles: light.as_ref().map_or(&piece.triangles, |l| &l.triangles),
+        size: s.size.iter().map(|x| *x as f32).collect(),
     };
     even::even_out(&mut s, &ground, 5);
     log::debug!("{:?} even: {} triangles", clock.elapsed(), s.f.len());

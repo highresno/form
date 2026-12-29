@@ -2,6 +2,7 @@
 
 use crate::Settings;
 use crate::flat::{Laid, lay_flat};
+use crate::tubes::{rod, tube};
 use app_mesh::{Edges, NONE, QuadMesh};
 use app_retopo::steps::{line, nearest_edge};
 use glam::{Vec2, Vec3};
@@ -59,29 +60,58 @@ pub fn cut_up(mesh: &QuadMesh, edges: &Edges, settings: &Settings) -> Cut {
     }
     held.iter().for_each(|(&e, &cut)| is_seam[e as usize] = cut);
     let may_cut = |e: u32| held.get(&e) != Some(&false);
+    join_crumbs(mesh, edges, &mut is_seam, &held, &normal);
     let mut todo = charts_of(mesh, edges, &is_seam);
+    // What was cut out of a long closed piece, by one of its quads.
+    let mut rods: HashSet<u32> = HashSet::new();
     let mut done: Vec<(Vec<u32>, Laid)> = Vec::new();
     for round in 0..8 {
         let laid: Vec<(Vec<u32>, HashSet<u32>, Option<Laid>)> = todo
             .into_par_iter()
             .map(|faces| {
                 let cuts = open_up(mesh, edges, &faces, &is_seam);
-                let laid = cuts
-                    .as_ref()
-                    .and_then(|c| lay_flat(mesh, edges, &faces, |e| is_seam[e as usize] || c.contains(&e)));
+                let lay = |c: &HashSet<u32>| lay_flat(mesh, edges, &faces, |e| is_seam[e as usize] || c.contains(&e));
+                if let Some(c) = join_rims(mesh, edges, &faces, &is_seam) {
+                    let l = lay(&c);
+                    return (faces, c, l);
+                }
+                let laid = cuts.as_ref().and_then(lay);
                 (faces, cuts.unwrap_or_default(), laid)
             })
             .collect();
         todo = Vec::new();
         for (faces, cuts, laid) in laid {
-            let good = laid.as_ref().is_some_and(|l| l.flips == 0 && l.stretch <= settings.stretch);
-            let parts = if good || faces.len() < 2 || (round > 5 && laid.is_some()) {
+            let good = |most: f32| laid.as_ref().is_some_and(|l| l.flips == 0 && l.stretch <= most);
+            let tube = if good(settings.stretch) { None } else { tube(mesh, edges, &faces, &normal, |e| may_cut(e)) };
+            // A bent tube may stretch more: one straight strip is worth it.
+            let is_tube =
+                tube.as_ref().is_some_and(|t| t.len() == faces.len()) || faces.iter().any(|f| rods.contains(f));
+            let good = good(if is_tube { settings.stretch.max(0.3) } else { settings.stretch });
+            // One that is closed all around opens up in rags, so it is always taken apart.
+            let is_closed = !faces
+                .iter()
+                .flat_map(|&f| edges.of_face[f as usize])
+                .any(|e| e != NONE && (is_seam[e as usize] || edges.faces[e as usize][1] == NONE));
+            let is_good = good && !is_closed;
+            let ends = if is_closed || (!is_good && !is_tube) { rod(mesh, edges, &faces, &normal) } else { None };
+            let parts = if (is_good && ends.is_none()) || faces.len() < 2 || (round > 5 && laid.is_some()) {
                 vec![]
+            } else if let Some(ends) = ends {
+                rods.extend(ends.last().and_then(|r| r.first()));
+                ends
+            } else if let Some(tube) = tube.filter(|t| t.len() < faces.len()) {
+                let own: HashSet<u32> = tube.iter().copied().collect();
+                let rest: Vec<u32> = faces.iter().copied().filter(|f| !own.contains(f)).collect();
+                let mut parts = pieces(&rest, edges, |e, _, _| !is_seam[e as usize]);
+                parts.push(tube);
+                parts
             } else {
                 split(mesh, edges, &faces, &normal, |e| may_cut(e))
             };
             if parts.len() < 2 {
-                cuts.iter().for_each(|&e| is_seam[e as usize] = true);
+                cuts.iter().filter(|e| !lies_together(mesh, edges, &faces, laid.as_ref(), **e)).for_each(|&e| {
+                    is_seam[e as usize] = true;
+                });
                 let laid = laid.or_else(|| lay_flat(mesh, edges, &faces, |e| is_seam[e as usize]));
                 done.push((faces.clone(), laid.unwrap_or_else(|| Laid::empty(faces.len()))));
                 continue;
@@ -110,8 +140,89 @@ pub fn cut_up(mesh: &QuadMesh, edges: &Edges, settings: &Settings) -> Cut {
         let laid = lay_flat(mesh, edges, &faces, |e| is_seam[e as usize]).unwrap_or_else(|| Laid::empty(faces.len()));
         done.push((faces, laid));
     }
-    let (charts, flat) = done.into_iter().map(|(f, l)| (f, l.at)).unzip();
+    // A strip longer than the square is wide would make everything small.
+    let area: f32 = (0..mesh.faces.len()).map(|f| mesh.area_normal(f).length() / 2.0).sum();
+    let most = area.sqrt() * 1.05;
+    let mut cut = Vec::with_capacity(done.len());
+    for (faces, laid) in done {
+        let middles: Vec<Vec2> = faces
+            .iter()
+            .zip(&laid.at)
+            .map(|(&f, at)| {
+                let n = QuadMesh::corners(&mesh.faces[f as usize]).len();
+                at[..n].iter().sum::<Vec2>() / n as f32
+            })
+            .collect();
+        let middle = middles.iter().sum::<Vec2>() / middles.len().max(1) as f32;
+        let tip = middles.iter().copied().max_by(|a, b| a.distance(middle).total_cmp(&b.distance(middle)));
+        let along = (tip.unwrap_or(middle) - middle).normalize_or(Vec2::X);
+        let (low, high) = middles
+            .iter()
+            .map(|p| p.dot(along))
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), x| (a.min(x), b.max(x)));
+        let count = ((high - low) / most).ceil().max(1.0) as usize;
+        if count < 2 || !settings.marks.is_empty() && faces.len() < 4 {
+            cut.push((faces, laid));
+            continue;
+        }
+        let side = |p: &Vec2| (((p.dot(along) - low) / (high - low) * count as f32) as usize).min(count - 1);
+        let own: HashMap<u32, usize> = faces.iter().zip(&middles).map(|(f, p)| (*f, side(p))).collect();
+        let at: HashMap<u32, [Vec2; 4]> = faces.iter().copied().zip(laid.at.iter().copied()).collect();
+        for part in pieces(&faces, edges, |e, f, g| own[&f] == own[&g] && !is_seam[e as usize]) {
+            let laid = Laid { at: part.iter().map(|f| at[f]).collect(), ..laid };
+            cut.push((part, laid));
+        }
+        for &e in faces.iter().flat_map(|&f| &edges.of_face[f as usize]).filter(|e| **e != NONE) {
+            let [a, b] = edges.faces[e as usize];
+            if own.get(&a).zip(own.get(&b)).is_some_and(|(x, y)| x != y) {
+                is_seam[e as usize] = true;
+            }
+        }
+    }
+    let (charts, flat) = cut.into_iter().map(|(f, l)| (f, l.at)).unzip();
     (is_seam, charts, flat)
+}
+
+/// A cut that did not need to open is no seam.
+fn lies_together(mesh: &QuadMesh, edges: &Edges, faces: &[u32], laid: Option<&Laid>, e: u32) -> bool {
+    let Some(laid) = laid else { return false };
+    let at = |g: u32, v: u32| {
+        let i = faces.iter().position(|f| *f == g)?;
+        laid.at[i].get(mesh.faces[g as usize].iter().position(|x| *x == v)?).copied()
+    };
+    let [f, g] = edges.faces[e as usize];
+    let [a, b] = edges.ends[e as usize];
+    let long = mesh.points[a as usize].distance(mesh.points[b as usize]);
+    [a, b].iter().all(|&v| at(f, v).zip(at(g, v)).is_some_and(|(p, q)| p.distance(q) < long * 2e-3))
+}
+
+/// Pieces of a quad or two that sharp turns have cut out go back to a neighbour.
+fn join_crumbs(mesh: &QuadMesh, edges: &Edges, is_seam: &mut [bool], held: &HashMap<u32, bool>, normal: &[Vec3]) {
+    let area = |f: u32| mesh.area_normal(f as usize).length();
+    let usual = (0..mesh.faces.len() as u32).map(area).sum::<f32>() / mesh.faces.len().max(1) as f32;
+    for _ in 0..3 {
+        let mut any = false;
+        for faces in charts_of(mesh, edges, is_seam) {
+            if faces.len() > 3 || faces.iter().map(|f| area(*f)).sum::<f32>() > usual * 1.5 {
+                continue;
+            }
+            // The side where it turns the least.
+            let turn = |e: u32| {
+                let [f, g] = edges.faces[e as usize];
+                normal[f as usize].dot(normal[g as usize])
+            };
+            let sides = faces.iter().flat_map(|&f| edges.of_face[f as usize]).filter(|&e| {
+                e != NONE && is_seam[e as usize] && edges.faces[e as usize][1] != NONE && held.get(&e) != Some(&true)
+            });
+            if let Some(e) = sides.filter(|e| turn(*e) > 0.1).max_by(|a, b| turn(*a).total_cmp(&turn(*b))) {
+                is_seam[e as usize] = false;
+                any = true;
+            }
+        }
+        if !any {
+            break;
+        }
+    }
 }
 
 fn line_or_as_far(mesh: &QuadMesh, edges: &Edges, e: u32) -> Vec<u32> {
@@ -171,95 +282,101 @@ fn open_up(mesh: &QuadMesh, edges: &Edges, faces: &[u32], is_seam: &[bool]) -> O
         // A closed piece without a cut is a ball: it must be opened somewhere.
         return if rim.is_empty() { None } else { Some(cut) };
     }
-    Some(straighten(mesh, edges, cut, &rim, faces, is_seam))
+    Some(cut)
 }
 
-/// The same cuts, by the shortest way.
-fn straighten(
-    mesh: &QuadMesh,
-    edges: &Edges,
-    cut: HashSet<u32>,
-    rim: &HashSet<u32>,
-    faces: &[u32],
-    is_seam: &[bool],
-) -> HashSet<u32> {
-    // Only the common case: one line from rim to rim along a tube.
-    let mut count: HashMap<u32, u32> = HashMap::new();
-    cut.iter().flat_map(|&e| edges.ends[e as usize]).for_each(|v| *count.entry(v).or_default() += 1);
-    let ends: Vec<u32> = count.iter().filter(|(_, n)| **n == 1).map(|(v, _)| *v).collect();
-    if ends.len() != 2 || count.values().any(|n| *n > 2) || !ends.iter().all(|v| rim.contains(v)) {
-        return cut;
-    }
+/// The shortest cuts that join all the rims of a piece, so that it can lie flat. None when it has a handle of its own,
+/// as a ring does: then the tree has to do it.
+fn join_rims(mesh: &QuadMesh, edges: &Edges, faces: &[u32], is_seam: &[bool]) -> Option<HashSet<u32>> {
+    let inside: HashSet<u32> = faces.iter().copied().collect();
     let mut near: HashMap<u32, Vec<(u32, u32)>> = HashMap::new();
-    for &f in faces {
-        for &e in edges.of_face[f as usize].iter().filter(|e| **e != NONE && !is_seam[**e as usize]) {
-            let [a, b] = edges.ends[e as usize];
+    let mut rims: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut all: HashSet<u32> = HashSet::new();
+    let mut open_ends: Vec<u32> = Vec::new();
+    for &e in faces.iter().flat_map(|&f| &edges.of_face[f as usize]).filter(|e| **e != NONE) {
+        if !all.insert(e) {
+            continue;
+        }
+        let [a, b] = edges.ends[e as usize];
+        let on_rim = is_seam[e as usize] || edges.faces[e as usize].iter().any(|g| !inside.contains(g));
+        if edges.faces[e as usize].iter().any(|g| !inside.contains(g)) {
+            open_ends.push(a);
+        }
+        if on_rim {
+            rims.entry(a).or_default().push(b);
+            rims.entry(b).or_default().push(a);
+        } else {
             near.entry(a).or_default().push((b, e));
             near.entry(b).or_default().push((a, e));
         }
     }
-    // Which rim each end is on.
     let mut group: HashMap<u32, usize> = HashMap::new();
-    let mut rims: HashMap<u32, Vec<u32>> = HashMap::new();
-    for &f in faces {
-        for &e in edges.of_face[f as usize].iter().filter(|e| **e != NONE) {
-            let [a, b] = edges.ends[e as usize];
-            let other = edges.faces[e as usize].iter().any(|g| *g == NONE || !faces.contains(g));
-            if is_seam[e as usize] || other {
-                rims.entry(a).or_default().push(b);
-                rims.entry(b).or_default().push(a);
-            }
+    let mut starts: Vec<u32> = rims.keys().copied().collect();
+    starts.sort_unstable();
+    let mut count = 0;
+    for start in starts {
+        if group.contains_key(&start) {
+            continue;
         }
-    }
-    for (i, &start) in ends.iter().enumerate() {
         let mut todo = vec![start];
         while let Some(v) = todo.pop() {
-            if group.contains_key(&v) {
-                continue;
+            if group.insert(v, count).is_none() {
+                todo.extend(rims.get(&v).into_iter().flatten().filter(|o| !group.contains_key(*o)));
             }
-            group.insert(v, i);
-            todo.extend(rims.get(&v).into_iter().flatten());
         }
+        count += 1;
     }
-    if group.get(&ends[1]) != Some(&1) {
-        return cut;
+    let points: HashSet<u32> = all.iter().flat_map(|&e| edges.ends[e as usize]).collect();
+    let round = points.len() as i64 - all.len() as i64 + faces.len() as i64;
+    // Of a ball with holes: two, less one for each hole. Cuts that lie inside the piece are no holes.
+    let holes: HashSet<usize> = open_ends.iter().filter_map(|v| group.get(v).copied()).collect();
+    if count == 0 || round + (holes.len() as i64) < 2 {
+        return None;
     }
     let length = |e: u32| {
         let [a, b] = edges.ends[e as usize].map(|v| mesh.points[v as usize]);
         a.distance(b)
     };
-    let mut best: HashMap<u32, (f32, u32)> = HashMap::new();
-    let mut open: Vec<(f32, u32)> = group.iter().filter(|(_, g)| **g == 0).map(|(v, _)| (0.0, *v)).collect();
-    open.sort_unstable_by_key(|(_, v)| *v);
-    open.iter().for_each(|(_, v)| {
-        best.insert(*v, (0.0, NONE));
-    });
-    while !open.is_empty() {
-        let i = (0..open.len()).min_by(|a, b| open[*a].0.total_cmp(&open[*b].0)).unwrap_or(0);
-        let (far, v) = open.swap_remove(i);
-        if best[&v].0 < far {
-            continue;
+    let mut out = HashSet::new();
+    let mut joined: HashSet<usize> = HashSet::from([0]);
+    while joined.len() < count {
+        let mut best: HashMap<u32, (f32, u32)> = HashMap::new();
+        let mut open = std::collections::BinaryHeap::new();
+        let key = |far: f32| std::cmp::Reverse((far * 1e6) as u64);
+        let mut from: Vec<u32> = group.iter().filter(|(_, g)| joined.contains(g)).map(|(v, _)| *v).collect();
+        from.sort_unstable();
+        for v in from {
+            best.insert(v, (0.0, NONE));
+            open.push((key(0.0), v));
         }
-        if group.get(&v) == Some(&1) {
-            let mut out = HashSet::new();
-            let mut now = v;
-            while best[&now].1 != NONE {
-                let e = best[&now].1;
-                out.insert(e);
-                let [a, b] = edges.ends[e as usize];
-                now = if a == now { b } else { a };
+        let mut found = None;
+        while let Some((_, v)) = open.pop() {
+            if group.get(&v).is_some_and(|g| !joined.contains(g)) {
+                found = Some(v);
+                break;
             }
-            return out;
+            let far = best[&v].0;
+            for &(o, e) in near.get(&v).into_iter().flatten() {
+                let next = far + length(e);
+                if best.get(&o).is_none_or(|b| next < b.0) {
+                    best.insert(o, (next, e));
+                    open.push((key(next), o));
+                }
+            }
         }
-        for &(o, e) in near.get(&v).into_iter().flatten() {
-            let next = far + length(e);
-            if best.get(&o).is_none_or(|b| next < b.0) {
-                best.insert(o, (next, e));
-                open.push((next, o));
-            }
+        let end = found?;
+        joined.insert(*group.get(&end)?);
+        let mut now = end;
+        while best[&now].1 != NONE {
+            let e = best[&now].1;
+            out.insert(e);
+            let [a, b] = edges.ends[e as usize];
+            // What is cut now is a rim too.
+            group.entry(now).or_insert(0);
+            now = if a == now { b } else { a };
         }
     }
-    cut
+    Some(out)
 }
 
 /// Two or more pieces that each look more one way.

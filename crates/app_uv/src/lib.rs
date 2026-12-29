@@ -3,6 +3,7 @@
 mod flat;
 mod pack;
 mod seams;
+mod tubes;
 
 use app_mesh::{Edges, NONE, QuadMesh};
 use glam::{Vec2, Vec3};
@@ -44,7 +45,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { angle: 50.0, stretch: 0.12, margin: 0.008, marks: Vec::new(), places: Vec::new() }
+        Self { angle: 66.0, stretch: 0.12, margin: 0.008, marks: Vec::new(), places: Vec::new() }
     }
 }
 
