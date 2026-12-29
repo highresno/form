@@ -16,6 +16,7 @@ mod tidy;
 
 use app_mesh::{Bvh, NONE, QuadMesh, Source};
 use glam::{DVec3, Vec3};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 pub use solve::Solver;
 use std::sync::{Arc, Mutex};
@@ -199,7 +200,7 @@ pub fn remesh(
         // More quads than he asked for must be worth it.
         if best.as_ref().is_none_or(|b| faults * 2 < b.0) {
             best = Some((faults, mesh));
-        } else if finer > 1.0 && faults > 12 {
+        } else if faults > 60 || finer > 1.0 && faults > 12 {
             break;
         }
         if best.as_ref().is_some_and(|b| b.0 == 0) || settings.quads > 4000 {
@@ -220,6 +221,16 @@ fn wide_rounds(s: &surf::Surf, quad: f64) -> usize {
     let edge = (area / count as f64 * 2.3).sqrt();
     // Evening out spreads as the root of the number of times.
     ((quad * 1.5 / edge).powi(2) as usize).clamp(6, 150)
+}
+
+/// Quads that lean over at one of their corners.
+fn bent(mesh: &QuadMesh) -> usize {
+    let normals = mesh.point_normals();
+    let leans = |f: &usize| {
+        let n = mesh.area_normal(*f);
+        QuadMesh::corners(&mesh.faces[*f]).iter().any(|&v| n.dot(normals[v as usize]) < 0.0)
+    };
+    (0..mesh.faces.len()).filter(leans).count()
 }
 
 /// How far the quads are from the model, and how uneven their edges are: a part of a quad, in the middle.
@@ -359,16 +370,28 @@ fn lay(piece: &Piece, part: u32, settings: &Settings, steps: &[Step], relief: bo
     // Lines that meet are not worth a fold, nor a shape that is less like the model.
     let plain = take(&first);
     let (most, rough) = (faults(&plain, piece), rough(&plain, piece, quad));
+    let creased = bent(&plain);
     let is_good = |m: &QuadMesh| {
         let own = self::rough(m, piece, quad);
         log::debug!("{} faces, {} faults, rough {own:.3}, was {rough:.3}", m.faces.len(), faults(m, piece));
-        m.faces.len() * 100 > plain.faces.len() * 85 && own <= rough * 1.1 + 0.01 && faults(m, piece) <= most
+        m.faces.len() * 100 > plain.faces.len() * 85
+            && own <= rough * 1.1 + 0.01
+            && faults(m, piece) <= most
+            && bent(m) <= creased
     };
-    let lined = [3.0, 2.0, 1.2]
-        .iter()
+    // On a shape with many corners a try takes long and seldom ends well.
+    let odd = laying.odd_count();
+    let tries: &[f64] = match (most > 12, laying.is_large(), odd > 24) {
+        (true, ..) => &[],
+        (_, true, true) => &[1.2],
+        (_, true, false) => &[3.0, 1.2],
+        _ => &[3.0, 2.0, 1.2],
+    };
+    let lined = tries
+        .par_iter()
         .filter_map(|wide| map::line_up(&laying, &sizes, &first, *wide))
         .map(|m| take(&m))
-        .find(is_good);
+        .find_first(|m| is_good(m));
     let out = lined.unwrap_or(plain);
     log::debug!("{:?} done: {} faces", clock.elapsed(), out.faces.len());
     Some(out)

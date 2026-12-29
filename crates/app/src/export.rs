@@ -21,9 +21,9 @@ fn alone(bytes: &[u8], k: usize) -> Vec<u8> {
     bytes.as_chunks::<4>().0.iter().flat_map(|p| [p[k], p[k], p[k], 255]).collect()
 }
 
-/// A name that every system takes.
+/// A name that every system takes, and that can stand in a list without quotes.
 fn safe(name: &str) -> String {
-    let name: String = name.chars().map(|c| if c.is_alphanumeric() || "-_ ".contains(c) { c } else { '_' }).collect();
+    let name: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' }).collect();
     if name.trim().is_empty() { "model".into() } else { name.trim().to_owned() }
 }
 
@@ -122,7 +122,18 @@ fn write(
         files.write(".glb", &bytes)?;
     }
     if s.export_obj {
-        files.write(".obj", write_obj(&surface.mesh, &surface.normals, Some(uv), names).as_bytes())?;
+        let mut obj = write_obj(&surface.mesh, &surface.normals, Some(uv), names);
+        if s.export_textures && maps.is_some() {
+            let mtl = format!("{}.mtl", files.name);
+            obj = format!("mtllib {mtl}\n{}", obj.replacen("\nf ", "\nusemtl painted\nf ", 1));
+            let name = &files.name;
+            let lines = format!(
+                "newmtl painted\nKd 1 1 1\nmap_Kd {name}_base_color.png\nmap_Pr {name}_roughness.png\n\
+                 map_Pm {name}_metallic.png\nmap_Bump -bm 1 {name}_normal.png\nnorm {name}_normal.png\n"
+            );
+            std::fs::write(files.folder.join(mtl), lines)?;
+        }
+        files.write(".obj", obj.as_bytes())?;
     }
     Ok(())
 }

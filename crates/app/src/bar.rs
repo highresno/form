@@ -93,7 +93,7 @@ impl App {
             if menu_row(ui, Some("save"), label("action.save"), "Ctrl+S", false, has) {
                 self.save(false);
             }
-            if menu_row(ui, None, label("action.save_as"), "Ctrl+Shift+S", false, has) {
+            if menu_row(ui, Some("save"), label("action.save_as"), "Ctrl+Shift+S", false, has) {
                 self.save(true);
             }
             if has {

@@ -42,7 +42,7 @@ impl Default for Settings {
             light_turn: 0.0,
             light_strength: 1.0,
             export_glb: true,
-            export_obj: false,
+            export_obj: true,
             export_inside: true,
             export_textures: true,
             export_baked: false,

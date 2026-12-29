@@ -318,6 +318,12 @@ impl App {
     pub fn pick(&mut self, want: Want) {
         let name = self.project().map(|p| p.name.clone()).unwrap_or_default();
         self.post.away(move |post| {
+            // For trying the program out where no one can press in a dialog.
+            if let Some(folder) = std::env::var_os("FORM_ANSWER").map(PathBuf::from) {
+                let path = if want == Want::ExportTo { folder } else { folder.join("test.form") };
+                post.send(News::Picked(want, path));
+                return;
+            }
             let dialog = rfd::FileDialog::new();
             let models = ["glb", "gltf", "obj", "stl"];
             let path = match want {

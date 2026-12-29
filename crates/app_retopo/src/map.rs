@@ -299,6 +299,15 @@ impl<'a> Laying<'a> {
         (self.field.turns(self.s, h) + self.turn[f] + 8 - self.turn[g]) % 4
     }
 
+    pub fn odd_count(&self) -> usize {
+        self.odd.iter().filter(|o| **o).count()
+    }
+
+    /// So many unknowns that solving takes seconds.
+    pub fn is_large(&self) -> bool {
+        self.count > 25_000
+    }
+
     /// The two unknowns of a corner.
     pub fn place(&self, h: u32) -> [usize; 2] {
         let n = self.node[h as usize] * 2;
