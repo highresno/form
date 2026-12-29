@@ -16,6 +16,8 @@ app_project = { path = "crates/app_project" }
 app_engine = { path = "crates/app_engine" }
 app_labels = { path = "crates/app_labels" }
 app_ui_kit = { path = "crates/app_ui_kit" }
+app_update = { path = "crates/app_update" }
+app_collection = { path = "crates/app_collection" }
 glam = { version = "0.30", features = ["serde", "bytemuck"] }
 bytemuck = { version = "1", features = ["derive"] }
 rayon = "1"
