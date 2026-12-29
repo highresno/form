@@ -6,8 +6,10 @@ A standalone Windows program for hard-surface models: open a model, lay clean qu
 - **UV**: seams by angle and along the lines of the quads, cut and join by hand, move islands, checker.
 - **Bake**: normal, ambient occlusion, curvature, thickness, position, part ID.
 - **Paint**: layers of paint, fill, material and adjustment, with blend modes, generated and painted masks, smart filters on a layer or its mask, patterns and effects. Brush on the model and on the flat map. Looks, materials, wear and filters on the shelf. Brush tips are pictures from the library.
+- **Decals**: signs, tape, screws and leaks from the collection lie on one place of the model as a layer. Handles, or G, R and S as in Blender, move, turn and scale them.
 - **Export**: OBJ with quads, GLB with textures inside, PNG textures, baked maps. Projects are saved as `.form`.
 - **Camera**: as in Blender.
+- **Collection and updates**: the app fetches the master collection and what is new in it, and builds new versions of itself on his PC. See `docs/updates.md`.
 
-Not in version 1: decals, an update button, UDIM, animation, placing single quads by hand.
+Not in version 1: UDIM, animation, placing single quads by hand.
 Known limits: small knurled parts (the cap of the sample) get spiral loops; broken models (overlapping faces) give broken quads.

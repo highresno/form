@@ -14,4 +14,9 @@ Rules
 - Nothing may panic, and the window never waits: slow work goes through `work.rs`.
 - When a retopo change looks good on one model, run the fuel can, the field case and a flat plate with holes too, and look at the picture. Magnus judges by looks.
 - When a row of quads is torn, look for `torn at` in the log: whole numbers in `map.rs` did not go together.
+- He sees a push to `experimental` seconds later, built on his PC with Rust 1.97.0. All tests must be green before the push. The first line of a commit is one plain English sentence about what he will notice: it is shown to him.
+- Work goes to `experimental`; rebase, never merge. `main` is Stable and only moves when Magnus says so (tag the old one `stable-YYYYMMDD-HHMM`).
+- No GitHub Actions. Finished programs are made on his PC with `pc/publish.ps1`, once in a while.
+- The collection is on the branch `collection`, not in the app. A new kind of thing in it needs a reader in `app_engine/src/library.rs`.
+- Try the update button in a folder of its own (a bare copy of the project as `origin`, `APP_CHANNEL` and `APP_COMMIT` set, `pc/build.sh`), never in his real install.
 - One action is one undo. Esc or right click cancels a drag.

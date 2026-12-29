@@ -21,6 +21,6 @@ the app but fetched by it, and new things in it come by themselves.
   starts and every half hour, four packs at a time, those marked `start` first, and each is of use as soon as it has come.
 - A pack is known by its sum. Something changed is a new file. What has left the list is taken away; files of his own in
   that folder are never touched.
-- Something new: put it in the master collection, run its `publish.py`, commit the packs to the branch, the list last. No
+- Something new: put it in the master collection, run its `publish.py`, then `pc/publish_collection.py <folder>`. No
   new version of the app is needed.
 - `FORM_LIBRARY` uses another folder and fetches nothing. `FORM_COLLECTION` fetches from another address.
