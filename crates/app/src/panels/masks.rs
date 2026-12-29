@@ -7,8 +7,8 @@ use crate::app::App;
 use app_labels::{label, of};
 use app_project::{Blend, Decal, Filter, FilterKind, Layer, LayerKind, Mask, MaskKind, MaskMode, PatternKind, Spot};
 use app_ui_kit::{
-    Did, Pick, Spec, chip, color_field, dropdown, heading, icon_button_at, menu_heading, menu_row, menu_under, value,
-    words,
+    Did, Pick, Spec, chip, color_field, dropdown, heading, icon_button_at, menu_heading, menu_row, menu_under, toggle,
+    value, words,
 };
 use egui::{Rect, Ui, vec2};
 
@@ -258,6 +258,9 @@ impl App {
             && let Some(m) = choose(ui, label("mask.mode"), "mode", MaskMode::ALL, mask.mode, MaskMode::code)
         {
             self.change_mask(Did::Done, "mask.mode", mask.id, |own| own.mode = m);
+        }
+        if mask.kind.reads_surface() && toggle(ui, label("mask.below"), mask.below) {
+            self.change_mask(Did::Done, "mask.below", mask.id, |m| m.below = !m.below);
         }
         self.cover_values(ui, layer, Spot::Mask(mask.id));
     }

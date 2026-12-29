@@ -150,6 +150,8 @@ pub struct App {
     /// The layers that show what is in them.
     pub open_layers: std::collections::HashSet<u64>,
     pub shelf: crate::shelf::Pictures,
+    /// His own recipes, with the files they lie in.
+    pub own: Vec<(PathBuf, app_project::OwnRecipe)>,
     pub thumbs: crate::picture::Thumbs,
     pub toast: Option<Toast>,
     /// How far the quads have come, 0 to 1, when they are being laid.
@@ -244,6 +246,7 @@ impl App {
             last_pick: None,
             open_layers: Default::default(),
             shelf: crate::shelf::Pictures::new(&cc.egui_ctx),
+            own: crate::own::read(),
             thumbs: Default::default(),
             toast: None,
             laying: None,

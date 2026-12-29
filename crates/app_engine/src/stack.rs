@@ -98,6 +98,8 @@ struct Level {
 /// How far the layers have come.
 #[derive(Clone)]
 struct So {
+    /// Something in it may stick out from the surface.
+    is_raised: bool,
     now: Three,
     levels: Vec<Level>,
 }
@@ -149,6 +151,8 @@ struct Work<'a> {
     numbers: [f32; 64],
     under: &'a Three,
     pictures: Option<Arc<Pictures>>,
+    /// Shade, edges and normal with what the layers below build up, for masks that read them.
+    built: Option<[Tex; 2]>,
 }
 
 impl Engine {
@@ -185,8 +189,8 @@ impl Engine {
             to,
             &[
                 Give::Numbers(&work.numbers),
-                Give::Picture(&maps.normal.view),
-                Give::Picture(&maps.light.view),
+                Give::Picture(&work.built.as_ref().map_or(&maps.normal, |b| &b[1]).view),
+                Give::Picture(&work.built.as_ref().map_or(&maps.light, |b| &b[0]).view),
                 Give::Picture(&maps.place.view),
                 Give::Picture(&work.under[0].view),
                 Give::Picture(&work.under[1].view),
@@ -462,7 +466,8 @@ impl Engine {
     pub(crate) fn mask_picture(&mut self, m: &Mask, painted: Option<Tex>) -> Option<Tex> {
         let n = self.maps.as_ref()?.size;
         let blank = self.black_three();
-        let work = Work { numbers: self.numbers(&Layer::default(), None, false), under: &blank, pictures: None };
+        let work =
+            Work { numbers: self.numbers(&Layer::default(), None, false), under: &blank, pictures: None, built: None };
         let mut e = self.gpu.begin();
         let out = if !m.is_painted() {
             self.made_from_maps(&mut e, m, &work, n)
@@ -533,7 +538,8 @@ impl Engine {
             one[24..28].copy_from_slice(&[up.x, up.y, up.z, half.y]);
             one[28..32].copy_from_slice(&[m.soft, m.round, m.corners.round().clamp(3.0, 64.0), pixel]);
         }
-        let work = Work { numbers: work.numbers, under: work.under, pictures: picture };
+        let built = work.built.clone().filter(|_| m.below && m.kind.reads_surface());
+        let work = Work { numbers: work.numbers, under: work.under, pictures: picture, built };
         let to = self.spare(n, MASK);
         // A picture one pixel large reads as zero outside; so it is spread first.
         let from = self.wide(e, &self.white.clone(), n);
@@ -570,7 +576,7 @@ impl Engine {
         let three = self.three(n);
         let numbers = self.numbers(&Layer::default(), None, true);
         let blank = [self.black.clone(), self.black.clone(), self.black.clone()];
-        let work = Work { numbers, under: &blank, pictures: None };
+        let work = Work { numbers, under: &blank, pictures: None, built: None };
         let own = [&self.black, &self.black, &self.black];
         let to = three.each_ref().map(|t| &t.view);
         self.layer_pass(e, &self.p.put, &to, &work, own, &self.black, &[0.0; 16]);
@@ -600,7 +606,7 @@ impl Engine {
                 from = *count;
                 so.clone()
             }
-            _ => So { now: self.ground(&mut e, n), levels: vec![Level::default()] },
+            _ => So { is_raised: false, now: self.ground(&mut e, n), levels: vec![Level::default()] },
         };
         let mut new_below = (first > from && self.stack.is_made).then_some(first);
         if self.stack.below.is_some() && new_below.is_none() && from == 0 && first == 0 {
@@ -627,7 +633,7 @@ impl Engine {
             _ => FINISHED.map(|f| self.gpu.tex(n, n, f, levels, 1)),
         };
         let numbers = self.numbers(&Layer::default(), None, false);
-        let work = Work { numbers, under: &so.now, pictures: None };
+        let work = Work { numbers, under: &so.now, pictures: None, built: None };
         let own = [&self.black, &self.black, &self.black];
         let tops = out.each_ref().map(|t| t.level(0));
         self.layer_pass(&mut e, &self.p.finish, &tops.each_ref(), &work, own, &self.black, &[0.0; 16]);
@@ -635,7 +641,7 @@ impl Engine {
             crate::library::levels(&self.gpu, &mut e, &self.p.smaller, &self.smooth, t);
         }
         self.gpu.end(e);
-        let ended = So { now: self.black_three(), levels: Vec::new() };
+        let ended = So { is_raised: false, now: self.black_three(), levels: Vec::new() };
         self.give_up(so.now, &ended);
         self.stack.out = Some(out);
         self.stack.last = now;
@@ -674,8 +680,15 @@ impl Engine {
             .and_then(|p| self.library.pictures(&self.gpu, &self.p.smaller, &self.smooth, p));
         let numbers = self.numbers(l, pictures.as_deref(), false);
         let under = level.as_ref().and_then(|v| v.before.clone()).unwrap_or_else(|| so.now.clone());
-        let work = Work { numbers, under: &under, pictures };
+        let mut work = Work { numbers, under: &under, pictures, built: None };
+        if so.is_raised && l.masks.iter().any(|m| m.below && m.is_on() && m.kind.reads_surface()) {
+            let to = [self.spare(n, CONTENT[0]), self.spare(n, CONTENT[1])];
+            let own = [&self.black, &self.black, &self.black];
+            self.layer_pass(e, &self.p.built, &to.each_ref().map(|t| &t.view), &work, own, &self.black, &[]);
+            work.built = Some(to);
+        }
         let mut mask = self.mask(e, l, &work, solo, n);
+        self.give_back(work.built.take().into_iter().flatten());
         let master = self.covered(e, Spot::Master(l.id), &l.master, n);
         self.show_mask(e, Spot::Master(l.id), master.as_ref(), solo, n);
         if let Some(master) = master {
@@ -695,6 +708,7 @@ impl Engine {
             let all = self.both(e, &mask, &base, false, &work, n);
             self.give_back([std::mem::replace(&mut mask, all)]);
         }
+        so.is_raised |= l.channels[3] && !l.is_group();
         let next = self.three(n);
         let to = next.each_ref().map(|t| &t.view);
         let covers = if let Some(level) = level {

@@ -297,3 +297,24 @@ fn shapes_lie_where_they_are_put() {
     let radial = show(&mut b, of(MaskKind::Radial, &place));
     assert!(radial > 0.05 && radial < 0.9);
 }
+
+#[test]
+fn a_smart_mask_reads_what_the_layers_below_build() {
+    let Some(mut b) = bench() else { return };
+    b.project.layers[0].masks = vec![Mask { id: 900, breakup: 0.0, ..Mask::default() }];
+    let bare = b.red();
+    // A plate that sticks out, below the red one.
+    let place = Decal { at: b.model.middle, size: b.model.size * 0.4, reach: 2.0, ..Decal::default() };
+    let shape = Mask { id: 901, kind: MaskKind::Rectangle, place, ..Mask::default() };
+    let mut plate =
+        Layer { height: 0.8, channels: [false, false, false, true], masks: vec![shape], ..Layer::default() };
+    plate.id = 902;
+    b.project.layers.insert(0, plate);
+    let index = b.project.layers.len() - 1;
+    let read = b.red();
+    b.project.layers[index].masks[0].below = false;
+    let off = b.red();
+    println!("{bare} {read} {off}");
+    assert!(read > bare + 0.002, "its edges are worn too");
+    assert!((off - bare).abs() < 0.001, "turned off it only reads the model");
+}

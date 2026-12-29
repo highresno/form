@@ -56,6 +56,11 @@ pub const SETTINGS: &str = "settings.json";
 const WORK: &str = "restart.form";
 const ABOUT: &str = "restart.json";
 
+/// His own recipes, the same for all channels.
+pub fn recipes() -> Option<PathBuf> {
+    Some(root()?.join("recipes"))
+}
+
 /// The master collection: one place for all channels, as it is large and never changed by the app itself.
 pub fn library() -> Option<PathBuf> {
     let dir = if cfg!(windows) {

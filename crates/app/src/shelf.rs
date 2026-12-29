@@ -4,7 +4,7 @@ use crate::app::App;
 use app_labels::{label, of};
 use app_project::{Decal, Layer, Preset, shelf};
 use app_ui_kit::tokens::{self, Type};
-use app_ui_kit::{menu_under, segmented, text};
+use app_ui_kit::{icon, menu_on_right, menu_row, menu_under, name_field, segmented, text};
 use egui::{
     Align2, Color32, ColorImage, Rect, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2, vec2,
 };
@@ -26,6 +26,8 @@ pub enum Tab {
     Filters,
     Pictures,
     Decals,
+    /// Those he has made himself.
+    Own,
 }
 
 type Made = (String, Option<ColorImage>);
@@ -38,6 +40,8 @@ pub struct Pictures {
     from: Receiver<Made>,
     to: Sender<Made>,
     pub tab: Tab,
+    /// The recipe that is given a name.
+    pub renaming: Option<(usize, String)>,
     all: app_project::Shelf,
 }
 
@@ -82,6 +86,7 @@ impl Pictures {
             from,
             to,
             tab: Tab::default(),
+            renaming: None,
             all: shelf(),
         }
     }
@@ -141,6 +146,9 @@ enum Does {
     Layers(Vec<Layer>),
     Filters(Vec<app_project::Filter>),
     Decal(Decal),
+    Own(usize),
+    /// Keeps what the chosen layer has.
+    Keep,
 }
 
 impl App {
@@ -163,6 +171,7 @@ impl App {
         if !self.engine.library.decals.is_empty() {
             all.push((Tab::Decals, label("shelf.decals")));
         }
+        all.push((Tab::Own, label("shelf.own")));
         let mut own = head.new_child(egui::UiBuilder::new().max_rect(bar));
         own.style_mut().always_scroll_the_only_direction = true;
         let hidden = egui::scroll_area::ScrollBarVisibility::AlwaysHidden;
@@ -176,7 +185,7 @@ impl App {
         }
         let rest = ui.max_rect().with_min_y(ui.max_rect().min.y + tokens::SPACE_2);
         let mut own = ui.new_child(egui::UiBuilder::new().max_rect(rest));
-        let (mut chosen, mut put) = (None, None);
+        let (mut chosen, mut put, mut drop) = (None, None, None);
         let cards = self.cards(ui.ctx());
         ScrollArea::vertical().id_salt(("shelf", self.shelf.tab as u8)).auto_shrink([false, false]).show(
             &mut own,
@@ -211,8 +220,23 @@ impl App {
                             } else if r.clicked() {
                                 put = Some((card.name.clone(), decal.clone(), None));
                             }
-                        } else if r.clicked() {
+                            continue;
+                        }
+                        if let Does::Own(k) = card.does {
+                            menu_on_right(&r, |ui| {
+                                if menu_row(ui, None, label("action.rename"), "", false, true) {
+                                    self.shelf.renaming = Some((k, card.name.clone()));
+                                }
+                                if menu_row(ui, Some("bin"), label("action.delete"), "", false, true) {
+                                    drop = Some(k);
+                                }
+                            });
+                            self.name_card(ui, rect, k);
+                        }
+                        if r.clicked() {
                             chosen = Some(match &card.does {
+                                Does::Own(k) => Does::Own(*k),
+                                Does::Keep => Does::Keep,
                                 Does::Decal(d) => Does::Decal(d.clone()),
                                 Does::Look(l) => Does::Look(l.clone()),
                                 Does::Layers(l) => Does::Layers(l.clone()),
@@ -244,7 +268,28 @@ impl App {
                     self.add_layers("done.filter", layers.collect());
                 }
             }
+            Some(Does::Own(k)) => self.use_recipe(k),
+            Some(Does::Keep) => self.keep_recipe(),
             Some(Does::Decal(_)) | None => {}
+        }
+        if let Some(k) = drop {
+            self.drop_recipe(k);
+        }
+    }
+
+    /// The field for the name, in place of the name.
+    fn name_card(&mut self, ui: &mut Ui, card: Rect, index: usize) {
+        let Some((k, words)) = &mut self.shelf.renaming else { return };
+        if *k != index {
+            return;
+        }
+        let field = Rect::from_min_max(pos2(card.min.x, card.min.y + card.width() + 1.0), card.max + vec2(0.0, 2.0));
+        if name_field(ui, field, words) {
+            let words = words.trim().to_owned();
+            self.shelf.renaming = None;
+            if !words.is_empty() && !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.name_recipe(index, &words);
+            }
         }
     }
 
@@ -334,7 +379,7 @@ impl App {
             Tab::Materials => &self.shelf.all.materials,
             Tab::Wear => &self.shelf.all.wear,
             Tab::Filters => &self.shelf.all.filters,
-            Tab::Pictures | Tab::Decals => &[],
+            Tab::Pictures | Tab::Decals | Tab::Own => &[],
         };
         let does = |layers: &[Layer]| match tab {
             Tab::Looks => Does::Look(layers.to_vec()),
@@ -359,6 +404,18 @@ impl App {
                     ..Layer::default()
                 };
                 out.push(Card { name: e.name, picture, does: Does::Layers(vec![layer]) });
+            }
+            return out;
+        }
+        if tab == Tab::Own {
+            for (k, (file, own)) in self.own.clone().into_iter().enumerate() {
+                let file = file.with_extension("png");
+                let name = file.to_string_lossy().into_owned();
+                let picture = self.shelf.from_file(ctx, Some(file), &name).map(|t| (t.id(), whole));
+                out.push(Card { name: own.name, picture, does: Does::Own(k) });
+            }
+            if self.can_keep() || out.is_empty() {
+                out.push(Card { name: label("own.keep").to_owned(), picture: None, does: Does::Keep });
             }
             return out;
         }
@@ -392,6 +449,10 @@ fn draw(ui: &Ui, rect: Rect, card: &Card) -> egui::Response {
     if let Some((id, uv)) = card.picture {
         let shape = egui::epaint::RectShape::filled(picture, tokens::RADIUS, Color32::WHITE).with_texture(id, uv);
         ui.painter().add(shape);
+    }
+    if matches!(card.does, Does::Keep) {
+        icon(ui.painter(), "plus", picture.center(), tokens::CONTROL_SMALL, tokens::TEXT_MUTED);
+        r.clone().on_hover_text(label("own.about"));
     }
     let edge = if r.hovered() { tokens::ACCENT } else { tokens::LINE };
     ui.painter().rect_stroke(picture, tokens::RADIUS, Stroke::new(1.0, edge), StrokeKind::Inside);

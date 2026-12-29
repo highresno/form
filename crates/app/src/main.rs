@@ -11,6 +11,7 @@ mod home;
 mod islands;
 mod keys;
 mod layout;
+mod own;
 mod panels;
 mod pick;
 mod picture;

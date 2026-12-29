@@ -166,6 +166,9 @@ impl App {
         if menu_row(ui, Some("select"), label("pick.to_mask"), "", false, self.has_selection()) {
             self.mask_from_pick();
         }
+        if menu_row(ui, Some("save"), label("own.keep"), "", false, self.can_keep()) {
+            self.keep_recipe();
+        }
         self.paste_rows(ui, layer, Spot::Master(layer.id));
     }
 

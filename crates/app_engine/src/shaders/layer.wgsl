@@ -290,6 +290,57 @@ fn own_height(p: vec2i) -> f32 {
     let b = textureLoad(c1, p, 0);
     return (b.z - b.w) * .02;
 }
+struct Built { @location(0) light: vec4f, @location(1) normal: vec4f }
+/// The shade, the edges and the normal of the model, with what the layers below have built up on it.
+@fragment fn built(s: Screen) -> Built {
+    let p = vec2i(s.at.xy);
+    let place = textureLoad(places, p, 0);
+    let l = textureLoad(light, p, 0);
+    let normal = textureLoad(normals, p, 0);
+    if (place.w < .5) { return Built(l, normal); }
+    let N = normalize(normal.xyz);
+    let size = vec2i(textureDimensions(places)) - 1;
+    let h = textureLoad(c1, p, 0).z * .02;
+    var edge = 0.;
+    var tilt = vec3f(0.);
+    // Small things and larger ones: a scratch, a screw, a plate.
+    for (var ring = 0; ring < 3; ring++) {
+        let far = max(.004 * pow(2.2, f32(ring)), u.flags.y * 1.5);
+        var sum = 0.;
+        var turn = 0.;
+        var slope = vec3f(0.);
+        var count = 0.;
+        for (var i = 0; i < 8; i++) {
+            let a = (f32(i) + .5 * f32(ring)) * .78539816;
+            let q = clamp(p + vec2i(round(vec2f(cos(a), sin(a)) * far / u.flags.y)), vec2i(0), size);
+            let there = textureLoad(places, q, 0);
+            let way = there.xyz - place.xyz;
+            let long = length(way);
+            // Another island of the map can lie right beside it.
+            if (there.w != place.w || long > far * 3. || long < 1e-6) { continue; }
+            let b = textureLoad(c1, q, 0);
+            let step = b.z * .02 - h;
+            sum += step / long;
+            slope += way / long * step / long;
+            // What only its normal tells of. Where it opens outwards there is an edge.
+            let bend = textureLoad(c2, q, 0).rgb * 2. - 1.;
+            turn += select(0., dot(bend, way / long), abs(b.w) < 1e-4 && dot(bend, bend) > 4e-3);
+            count += 1.;
+        }
+        if (count < 3.) { continue; }
+        let now = (turn * .8 - sum * 2.5) / count;
+        if (abs(now) > abs(edge)) { edge = now; }
+        if (ring == 0) { tilt = slope * 2. / count; }
+    }
+    // The grain of a paint is no edge.
+    edge = sign(edge) * max(abs(edge) - .06, 0.) * 1.1;
+    let own = textureLoad(c2, p, 0).rgb * 2. - 1.;
+    let bent = N + (own - N * dot(own, N)) - (tilt - N * dot(tilt, N));
+    let curve = clamp(l.g * 2. - 1. + edge, -1., 1.);
+    let shade = l.r * (1. - clamp(-edge, 0., .85));
+    return Built(vec4f(shade, curve * .5 + .5, l.ba), vec4f(normalize(bent), normal.w));
+}
+
 /// The finished maps: colour; roughness, metal, shade, height; the normal in the world of the model.
 @fragment fn finish(s: Screen) -> Out {
     let p = vec2i(s.at.xy);

@@ -252,6 +252,7 @@ mask.part = One part
 mask.pattern = Pattern
 mask.library = Library
 mask.painted = Painted mask
+mask.below = Read layers below
 mask.rectangle = Rectangle
 mask.circle = Circle
 mask.polygon = Polygon
@@ -337,6 +338,11 @@ shelf.wear = Wear
 shelf.filters = Filters
 shelf.pictures = Pictures
 shelf.decals = Decals
+shelf.own = My recipes
+own.keep = Save as recipe
+own.about = Saves the smart masks and filters of the chosen layer
+own.no_layer = Choose a layer first
+own.not_saved = The recipe was not saved
 shelf.masks = Masks
 preset.old_fuel_can = Old fuel can
 preset.field_issue = Field issue
@@ -478,6 +484,7 @@ done.paint_mask = Paint mask
 done.preset = Preset
 done.decal = Decal
 done.shape = Shape
+done.recipe = Recipe
 
 # Keys
 keys.turn = Turn

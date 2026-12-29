@@ -183,6 +183,9 @@ pub struct Mask {
     pub pattern: PatternKind,
     /// A picture from the library, for `Library`.
     pub picture: Option<String>,
+    /// It also reads what the layers below build up. Files from before had none of that, and stay as they were.
+    #[serde(default = "no")]
+    pub below: bool,
     /// Where a shape or a gradient lies on the model.
     pub place: Decal,
     /// How soft the edge of a shape is, how round its corners are, and how many it has.
@@ -193,7 +196,16 @@ pub struct Mask {
     pub cover: Cover,
 }
 
+fn no() -> bool {
+    false
+}
+
 impl MaskKind {
+    /// It looks at edges, corners and which way the surface faces.
+    pub fn reads_surface(self) -> bool {
+        matches!(self, Self::EdgeWear | Self::Dust | Self::Cavity | Self::Scratches)
+    }
+
     pub const SHAPES: [Self; 5] = [Self::Rectangle, Self::Circle, Self::Polygon, Self::Linear, Self::Radial];
 
     /// It has a place on the model.
@@ -240,6 +252,7 @@ impl Default for Mask {
             part: 0,
             pattern: PatternKind::Cells,
             picture: None,
+            below: true,
             place: Decal { size: 0.0, ..Decal::default() },
             soft: 0.0,
             round: 0.0,
