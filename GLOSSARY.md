@@ -10,3 +10,4 @@
 | Mask | where a layer shows; generated or painted | `app_project::layers` |
 | Smart filter | a change on a layer or mask that can be edited later | `app_project::Filter` |
 | Look, Material, Wear, Filter | the tabs of the shelf | `shelf.rs` |
+| Tip | the picture a brush stamps along a stroke | `app_project::Tip`, `paint.rs` |

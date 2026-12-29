@@ -78,7 +78,12 @@ impl App {
             let mut own = layer.clone();
             let mut v = *get(&mut own);
             let did = value(ui, label(code), &mut v, *spec);
-            self.change(did, code, layer.id, |l| *get(l) = v);
+            self.change(did, code, layer.id, |l| {
+                let was = [l.height, l.rim];
+                *get(l) = v;
+                // Something raised should be seen at once.
+                l.channels[3] |= was == [0.0; 2] && was != [l.height, l.rim];
+            });
         }
     }
 

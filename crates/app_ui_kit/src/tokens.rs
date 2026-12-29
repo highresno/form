@@ -148,6 +148,8 @@ fn style(style: &mut Style) {
     style.interaction.selectable_labels = false;
     style.interaction.show_tooltips_only_when_still = false;
     style.spacing.item_spacing = egui::Vec2::ZERO;
+    // A menu may be as tall as the window lets it.
+    style.spacing.default_area_size = egui::vec2(600.0, 2000.0);
     style.spacing.menu_margin = Margin::same(4);
     style.spacing.scroll = egui::style::ScrollStyle::floating();
     style.animation_time = 0.12;

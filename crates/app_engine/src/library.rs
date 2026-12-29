@@ -94,6 +94,8 @@ impl Library {
             };
             out.brushes.push((entry, tip, of("flow", 1.0)));
         }
+        let place = |c: &str| ["basic", "hard_surface", "grunge"].iter().position(|k| *k == c).unwrap_or(9);
+        out.brushes.sort_by_key(|(e, ..)| place(&e.category));
         for kind in list(&root.join("recipes")).iter().filter(|p| p.is_dir()) {
             for file in list(kind).iter().filter(|p| p.extension().is_some_and(|e| e == "json")) {
                 let Ok(text) = std::fs::read_to_string(file) else { continue };

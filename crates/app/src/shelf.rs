@@ -199,6 +199,7 @@ impl App {
         menu_under(&r, false, |ui| {
             let all: Vec<_> = self.engine.library.brushes.clone();
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+            ui.set_width((TIP + 4.0) * 8.0);
             ui.horizontal_wrapped(|ui| {
                 let (rect, r) = ui.allocate_exact_size(Vec2::splat(TIP), Sense::click());
                 self.tip_picture(ui, rect, None, now.is_none() || r.hovered());
