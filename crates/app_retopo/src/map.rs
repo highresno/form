@@ -48,6 +48,8 @@ pub struct Map {
     pub odd: Vec<bool>,
     /// Every unknown as it was found.
     pub x: Vec<f64>,
+    /// Edges where the two sides do not meet: the numbers did not go together there.
+    pub torn: usize,
 }
 
 struct Same(Vec<usize>);
@@ -141,9 +143,9 @@ fn comb(s: &Surf, field: &Field, cut: &[bool]) -> Vec<u8> {
     turn
 }
 
-const SEAM: f64 = 2000.0;
-const FIXED: f64 = 20_000.0;
-const LINE: f64 = 500.0;
+const SEAM: f64 = 10_000.0;
+const FIXED: f64 = 100_000.0;
+const LINE: f64 = 2_000.0;
 
 pub struct Laying<'a> {
     pub s: &'a Surf,
@@ -383,32 +385,66 @@ impl<'a> Laying<'a> {
         if !solver.prepare() {
             return None;
         }
-        let mut x = solver.solve(&right);
-        for list in [&self.whole, &self.late] {
-            let mut open = list.clone();
-            while !open.is_empty() {
-                let away = |i: usize| (x[i] - x[i].round()).abs();
-                open.sort_unstable_by(|a, b| away(*a).total_cmp(&away(*b)));
-                let sure = open.iter().take_while(|&&i| away(i) < 0.06).count();
-                let take = sure.max(open.len().div_ceil(7)).min(open.len());
-                let mut held: Vec<usize> = Vec::new();
-                for i in open.drain(..take) {
-                    held.push(i);
+        let start = solver.solve(&right);
+        let mut x = start.clone();
+        // Numbers that could not be whole after all the others were. They choose first in the next try.
+        let mut early: Vec<usize> = Vec::new();
+        let away = |x: &[f64], i: usize| (x[i] - x[i].round()).abs();
+        'again: loop {
+            let mut all_held: Vec<(usize, f64)> = Vec::new();
+            for list in [early.clone(), self.whole.clone(), self.late.clone()] {
+                let mut open: Vec<usize> =
+                    list.iter().copied().filter(|i| !all_held.iter().any(|h| h.0 == *i)).collect();
+                let mut limit = usize::MAX;
+                while !open.is_empty() {
+                    open.sort_unstable_by(|a, b| away(&x, *a).total_cmp(&away(&x, *b)));
+                    let sure = open.iter().take_while(|&&i| away(&x, i) < 0.06).count();
+                    let take = sure.max(open.len().div_ceil(7)).min(limit).min(open.len());
+                    let held: Vec<(usize, f64)> = open.drain(..take).map(|i| (i, x[i].round())).collect();
+                    let all_there = held.iter().all(|&(i, _)| away(&x, i) < 1e-4);
+                    for &(i, to) in &held {
+                        solver.hold(i, FIXED);
+                        right[i] += FIXED * to;
+                    }
+                    all_held.extend(&held);
+                    if all_there && open.is_empty() {
+                        break;
+                    }
+                    if !solver.prepare() {
+                        return None;
+                    }
+                    let new = solver.solve(&right);
+                    rounds += 1;
+                    if held.iter().all(|&(i, to)| (new[i] - to).abs() <= 0.006) {
+                        limit = limit.saturating_mul(2);
+                        x = new;
+                        continue;
+                    }
+                    let is_new = take == 1 && !early.contains(&held[0].0);
+                    let back = if take > 1 {
+                        // Two that hang together may both have been rounded the same way: then fewer at a time.
+                        &held
+                    } else if is_new && early.len() < 4 {
+                        &all_held
+                    } else {
+                        x = new;
+                        continue;
+                    };
+                    for &(i, to) in back {
+                        solver.hold(i, -FIXED);
+                        right[i] -= FIXED * to;
+                    }
+                    if is_new {
+                        early.push(held[0].0);
+                        x.clone_from(&start);
+                        continue 'again;
+                    }
+                    all_held.truncate(all_held.len() - take);
+                    open.extend(held.iter().map(|h| h.0));
+                    limit = take / 2;
                 }
-                let all_there = held.iter().all(|&i| away(i) < 1e-4);
-                for &i in &held {
-                    solver.hold(i, FIXED);
-                    right[i] += FIXED * x[i].round();
-                }
-                if all_there && open.is_empty() {
-                    break;
-                }
-                if !solver.prepare() {
-                    return None;
-                }
-                x = solver.solve(&right);
-                rounds += 1;
             }
+            break;
         }
         if !rows.is_empty() {
             // The whole numbers are found. Rows that could not be kept are not to bend anything.
@@ -465,6 +501,15 @@ fn finish(laying: &Laying, x: Vec<f64>) -> Map {
             step[s.twin[h as usize] as usize] = one.back();
         }
     }
+    let is_torn = |h: u32| {
+        let g = s.twin[h as usize];
+        let off = |a: u32, b: u32| step[h as usize].put_exact(at[a as usize]).distance(at[b as usize]);
+        off(h, next(g)).max(off(next(h), g)) > 0.05
+    };
+    let torn = (0..s.twin.len() as u32).filter(|&h| laying.moves[h as usize].is_some() && is_torn(h)).count();
+    if torn > 0 {
+        log::debug!("torn at {torn} edges");
+    }
     // What was only nearly true is made exactly true: each point is told once, and carried around.
     let mut is_whole = vec![false; x.len()];
     laying.whole.iter().for_each(|&i| is_whole[i] = true);
@@ -493,5 +538,5 @@ fn finish(laying: &Laying, x: Vec<f64>) -> Map {
             at[pair[1] as usize] = now;
         }
     }
-    Map { at, step, odd: laying.odd.clone(), x }
+    Map { at, step, odd: laying.odd.clone(), x, torn }
 }

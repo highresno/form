@@ -194,8 +194,8 @@ pub fn remesh(
     let mut best: Option<(usize, QuadMesh)> = None;
     for (finer, relief) in [(1.0, false), (1.0, true), (1.25, false), (1.6, true), (2.2, false)] {
         let settings = Settings { quads: (f64::from(wanted.quads) * finer) as u32, ..wanted.clone() };
-        let Some(mesh) = lay(piece, part, &settings, &steps, relief) else { continue };
-        let faults = faults(&mesh, piece);
+        let Some((mesh, torn)) = lay(piece, part, &settings, &steps, relief) else { continue };
+        let faults = faults(&mesh, piece) + torn.min(12);
         log::debug!("faults {faults}, {} quads, finer {finer}", mesh.faces.len());
         // More quads than he asked for must be worth it.
         if best.as_ref().is_none_or(|b| faults * 2 < b.0) {
@@ -288,7 +288,8 @@ pub fn share(pieces: &[&Piece], quads: u32) -> Vec<u32> {
     weight.iter().map(|w| (f64::from(quads) * w / whole).max(least) as u32).collect()
 }
 
-fn lay(piece: &Piece, part: u32, settings: &Settings, steps: &[Step], relief: bool) -> Option<QuadMesh> {
+/// The quads, and how many edges of the map did not meet.
+fn lay(piece: &Piece, part: u32, settings: &Settings, steps: &[Step], relief: bool) -> Option<(QuadMesh, usize)> {
     let clock = std::time::Instant::now();
     let area = piece.area();
     if area <= 0.0 {
@@ -390,9 +391,10 @@ fn lay(piece: &Piece, part: u32, settings: &Settings, steps: &[Step], relief: bo
     let lined = tries
         .par_iter()
         .filter_map(|wide| map::line_up(&laying, &sizes, &first, *wide))
-        .map(|m| take(&m))
-        .find_first(|m| is_good(m));
-    let out = lined.unwrap_or(plain);
-    log::debug!("{:?} done: {} faces", clock.elapsed(), out.faces.len());
+        .filter(|m| m.torn <= first.torn)
+        .map(|m| (take(&m), m.torn))
+        .find_first(|(m, _)| is_good(m));
+    let out = lined.unwrap_or((plain, first.torn));
+    log::debug!("{:?} done: {} faces", clock.elapsed(), out.0.faces.len());
     Some(out)
 }
