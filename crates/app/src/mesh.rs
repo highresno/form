@@ -897,7 +897,11 @@ impl App {
     fn fill_between(&mut self) {
         let Some(mesh) = self.work_mesh() else { return };
         let points = self.picked.all_points(mesh);
-        if !(3..=4).contains(&points.len()) {
+        if points.len() > 4 {
+            self.close_hole();
+            return;
+        }
+        if points.len() < 3 {
             self.say_choose("note.choose_fill");
             return;
         }
@@ -935,6 +939,19 @@ impl App {
         });
         if !did {
             self.say_choose("note.no_fill");
+        }
+    }
+
+    /// A whole rim is chosen, or two.
+    fn close_hole(&mut self) {
+        let (mirrors, near) = (self.mirrors_now(), near_of(self.size()));
+        let ground = self.doc.as_ref().filter(|_| self.has_under()).map(|d| d.loaded.tree.clone());
+        let did = self.change_mesh("done.fill", |hand, picked| {
+            let own = picked.all_points(&hand.mesh);
+            hand.close(&own, ground.as_deref(), &mirrors, near)
+        });
+        if !did {
+            self.say_choose("note.choose_rim");
         }
     }
 

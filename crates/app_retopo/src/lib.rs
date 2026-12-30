@@ -1,11 +1,13 @@
 //! Lays quads over any model. Written from the ground up: even triangles, a field of crosses, a flat map with whole
 //! numbers, and the quads taken out of it.
 
+pub mod around;
 mod even;
 mod field;
 pub mod fill;
 mod guide;
 pub mod hand;
+pub mod hole;
 mod line_up;
 mod map;
 mod mirror;
@@ -16,8 +18,10 @@ mod reach;
 pub mod shape;
 mod solve;
 pub mod steps;
+pub mod strip;
 mod surf;
 mod tidy;
+pub mod under;
 
 use app_mesh::{Bvh, NONE, QuadMesh, Source};
 use glam::{DVec3, Vec3};

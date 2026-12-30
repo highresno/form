@@ -22,8 +22,10 @@ pub struct Settings {
     pub overlay_color: [f32; 3],
     /// Size of the area the retopo tools work on, as part of the model.
     pub reach: f32,
-    /// How far around a point that is moved the others follow.
-    pub move_reach: f32,
+    /// The same for Tweak, that moves the points in it.
+    pub tweak_reach: f32,
+    /// How many points a ring around something has.
+    pub around: f32,
     pub finer: f32,
     /// How the quads look over the model.
     pub mesh_look: crate::mesh::MeshLook,
@@ -57,7 +59,8 @@ impl Default for Settings {
             overlay_strength: 0.5,
             overlay_color: app_ui_kit::tokens::OVERLAY,
             reach: 0.08,
-            move_reach: 0.0,
+            tweak_reach: 0.06,
+            around: 12.0,
             finer: 1.6,
             mesh_look: Default::default(),
             smooth: 0.6,

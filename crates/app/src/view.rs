@@ -454,6 +454,7 @@ impl App {
         if let Hold::Shape(held) = &self.hold {
             path(held.line(), 3.0, tokens::ACCENT, &mut more);
         }
+        self.strip_marks(eye, &mut more);
         if let Hold::Line(points) = &self.hold {
             let color = if self.now_tool() == Tool::Guide { tokens::ACCENT } else { shown(tokens::ACCENT, 0.6) };
             path(points, 3.0, color, &mut more);
@@ -580,16 +581,6 @@ impl App {
         }
         if let (Some(p), Hold::None) = (self.hover.point, &self.hold) {
             dot(painter, eye.point(p), tokens::TEXT);
-            if self.settings.move_reach > 0.0
-                && let Some((_, normal)) = self.hover.at
-            {
-                ring(
-                    p,
-                    normal,
-                    self.settings.move_reach * self.doc.as_ref().map_or(1.0, |d| d.loaded.model.size),
-                    tokens::TEXT_MUTED,
-                );
-            }
         }
         let cursor = match (&self.hold, self.now_tool()) {
             (Hold::Turn(_) | Hold::Pan(_), _) => egui::CursorIcon::Grabbing,
@@ -841,9 +832,13 @@ impl App {
             }
             Tool::Shape => self.shape_bar(ui),
             Tool::Fill => self.fill_bar(ui, size.curved()),
+            Tool::Strip => self.quad_size(ui),
+            Tool::Around => {
+                value_small(ui, label("shape.count"), &mut self.settings.around, Spec::whole(3.0, 96.0, 12.0));
+            }
             Tool::Move => {
-                let spec = Spec::new(0.0, 0.5, 0.0).percent().curved();
-                value_small(ui, label("step.radius"), &mut self.settings.move_reach, spec);
+                let spec = Spec::new(0.005, 0.5, 0.06).percent().curved();
+                value_small(ui, label("step.radius"), &mut self.settings.tweak_reach, spec);
             }
             Tool::Select => {
                 let all = [
@@ -866,8 +861,7 @@ impl App {
         }
     }
 
-    fn fill_bar(&mut self, ui: &mut Ui, size: Spec) {
-        value_small(ui, label("step.radius"), &mut self.settings.reach, size);
+    fn quad_size(&mut self, ui: &mut Ui) {
         self.topo();
         let now = self.quad_long();
         let mut long = now;
@@ -875,6 +869,11 @@ impl App {
         if long != now {
             self.filling.quad = Some(long);
         }
+    }
+
+    fn fill_bar(&mut self, ui: &mut Ui, size: Spec) {
+        value_small(ui, label("step.radius"), &mut self.settings.reach, size);
+        self.quad_size(ui);
         let all = app_ui_kit::button(ui, Some("grid"), label("fill.all"), true);
         if app_ui_kit::tip(all, label("fill.all_tip")).clicked() {
             self.mark_all();

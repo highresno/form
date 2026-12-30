@@ -218,9 +218,10 @@ impl App {
         }
         let Some(d) = &mut self.doc else { return };
         if held.laid.is_some() {
-            d.store.end_drag("done.shape")
+            d.store.end_drag("done.shape");
         } else {
-            d.store.cancel_drag()
+            d.store.cancel_drag();
+            self.say_choose("note.no_room");
         }
         self.hover = Default::default();
     }

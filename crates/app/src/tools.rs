@@ -19,6 +19,9 @@ pub enum Tool {
     Select,
     Pen,
     Knife,
+    Strip,
+    /// A ring around something round.
+    Around,
     Shape,
     /// Automatic quads where he marks.
     Fill,
@@ -43,6 +46,8 @@ impl Tool {
                 Self::Select,
                 Self::Pen,
                 Self::Knife,
+                Self::Strip,
+                Self::Around,
                 Self::Shape,
                 Self::Fill,
                 Self::Move,
@@ -63,6 +68,8 @@ impl Tool {
             Self::Select => "tool.select",
             Self::Pen => "tool.pen",
             Self::Knife => "tool.knife",
+            Self::Strip => "tool.strip",
+            Self::Around => "tool.around",
             Self::Shape => "tool.shape",
             Self::Fill => "tool.fill",
             Self::Guide => "tool.guide",
@@ -85,6 +92,8 @@ impl Tool {
             Self::Select => "cursor",
             Self::Pen => "pen",
             Self::Knife => "knife",
+            Self::Strip => "strip",
+            Self::Around => "around",
             Self::Shape => "circle",
             Self::Fill => "autofill",
             Self::Guide => "guide",
@@ -107,6 +116,8 @@ impl Tool {
             Self::Select => "V",
             Self::Pen => "P",
             Self::Knife => "K",
+            Self::Strip => "Q",
+            Self::Around => "C",
             Self::Shape => "O",
             Self::Fill => "Shift+F",
             Self::Guide => "D",
@@ -132,6 +143,8 @@ impl Tool {
                 (Tool::Select, NONE, Key::V),
                 (Tool::Pen, NONE, Key::P),
                 (Tool::Knife, NONE, Key::K),
+                (Tool::Strip, NONE, Key::Q),
+                (Tool::Around, NONE, Key::C),
                 (Tool::Shape, NONE, Key::O),
                 (Tool::Guide, NONE, Key::D),
                 (Tool::Density, NONE, Key::T),
@@ -148,7 +161,7 @@ impl Tool {
 
     /// Works on an area around the pointer.
     pub fn has_area(self) -> bool {
-        matches!(self, Self::Fill | Self::Density | Self::Relax | Self::Brush | Self::Eraser)
+        matches!(self, Self::Fill | Self::Density | Self::Move | Self::Relax | Self::Brush | Self::Eraser)
     }
 }
 
@@ -186,6 +199,7 @@ pub enum Hold {
     Mesh(Box<crate::mesh::Held>),
     Pen(crate::pen::PenHold),
     Shape(Box<crate::shape::ShapeHold>),
+    Strip(Box<crate::strip::StripHold>),
     /// A rectangle around what he chooses of the mesh. `add`: to what is chosen already.
     Box {
         from: Pos2,
@@ -328,6 +342,7 @@ impl App {
     pub fn reach(&self) -> f32 {
         let part = match self.workspace {
             Workspace::Paint => self.settings.brush[0],
+            _ if self.now_tool() == Tool::Move => self.settings.tweak_reach,
             _ => self.settings.reach,
         };
         part * self.size()
@@ -339,7 +354,7 @@ impl App {
         let is_on_model = d.shaped.is_none()
             || self.workspace == Workspace::Retopo
                 && (matches!(self.now_tool(), Tool::Guide | Tool::Density | Tool::Fill)
-                    || self.now_tool() == Tool::Shape && self.has_under()
+                    || matches!(self.now_tool(), Tool::Shape | Tool::Strip | Tool::Around) && self.has_under()
                     || self.show == crate::app::Show::Source);
         let ray = eye.ray(at);
         if is_on_model {
@@ -370,6 +385,9 @@ impl App {
             (Tool::Pen | Tool::Knife, Some(eye)) => self.pen_at(eye, at),
             // What he had begun with the pen is left there.
             _ => self.pen = Default::default(),
+        }
+        if tool != Tool::Around {
+            self.waiting.clear();
         }
         let Some(shaped) = self.doc.as_ref().and_then(|d| d.shaped.as_ref()) else { return };
         match (tool, place) {
@@ -427,6 +445,7 @@ impl App {
             Tool::Select => {}
             Tool::Pen | Tool::Knife => self.press_pen(at),
             Tool::Shape => self.press_shape(at),
+            Tool::Strip | Tool::Around => self.press_strip(at),
             Tool::Guide | Tool::Density | Tool::Relax | Tool::Fill => {
                 if let Some(p) = place {
                     self.hold = Hold::Line(vec![p]);
@@ -559,7 +578,7 @@ impl App {
             Hold::Point { at, .. } => {
                 let by = eye.map_or(Vec3::ZERO, |eye| self.new_place(eye, to) - at);
                 self.hold = Hold::Point { at, by };
-                let step = Step::Move { at, by, radius: self.settings.move_reach * size };
+                let step = Step::Move { at, by, radius: self.settings.tweak_reach * size };
                 self.drag_step(step, at);
             }
             Hold::Island(held) => {
@@ -593,6 +612,12 @@ impl App {
                     self.pull_shape(eye, &mut held, to, ui.input(|i| i.modifiers.shift));
                 }
                 self.hold = Hold::Shape(held);
+            }
+            Hold::Strip(mut held) => {
+                if let Some(eye) = eye {
+                    self.pull_strip(eye, &mut held, from, to);
+                }
+                self.hold = Hold::Strip(held);
             }
             Hold::Box { from, add, click, .. } => self.hold = Hold::Box { from, to, add, click },
             Hold::Decal(held) => {
@@ -639,7 +664,8 @@ impl App {
     fn relax_live(&mut self) {
         if let (Hold::Line(line), Tool::Relax) = (&self.hold, self.now_tool()) {
             let Some(&at) = line.first() else { return };
-            let step = Step::Relax { path: line.clone(), radius: self.reach(), amount: self.settings.smooth };
+            let (path, radius) = (line.clone(), self.reach());
+            let step = Step::Relax { path, radius, amount: self.settings.smooth, even: true };
             self.drag_step(step, at);
         }
     }
@@ -672,6 +698,7 @@ impl App {
             }
             Hold::Pen(held) => self.release_pen(held),
             Hold::Shape(held) => self.release_shape(*held),
+            Hold::Strip(held) => self.release_strip(*held),
             Hold::Box { from, to, add, click } => {
                 if let Some(eye) = self.space_eye {
                     self.end_box(&eye, from, to, add, click);
@@ -866,6 +893,7 @@ impl App {
             (Part::Hardness, _) => self.settings.brush[1],
             (Part::Flow, _) => self.settings.brush[2],
             (_, Workspace::Paint) => self.settings.brush[0],
+            _ if self.now_tool() == Tool::Move => self.settings.tweak_reach,
             _ => self.settings.reach,
         }
     }
@@ -875,6 +903,7 @@ impl App {
             (Part::Hardness, _) => self.settings.brush[1] = to.clamp(0.0, 1.0),
             (Part::Flow, _) => self.settings.brush[2] = to.clamp(0.0, 1.0),
             (_, Workspace::Paint) => self.settings.brush[0] = to.clamp(0.001, 0.5),
+            _ if self.now_tool() == Tool::Move => self.settings.tweak_reach = to.clamp(0.005, 0.5),
             _ => self.settings.reach = to.clamp(0.005, 0.5),
         }
     }
@@ -892,7 +921,7 @@ fn pressure(ui: &Ui) -> f32 {
 }
 
 /// Places from one to the other, no further apart than `step` points.
-fn between(from: Pos2, to: Pos2, step: f32) -> impl Iterator<Item = Pos2> {
+pub fn between(from: Pos2, to: Pos2, step: f32) -> impl Iterator<Item = Pos2> {
     let n = ((from.distance(to) / step).ceil() as usize).clamp(1, 160);
     (1..=n).map(move |i| from.lerp(to, i as f32 / n as f32))
 }

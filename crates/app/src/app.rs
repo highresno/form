@@ -119,6 +119,9 @@ pub struct App {
     /// What is chosen of the mesh in Retopo.
     pub picked: app_retopo::hand::Picked,
     pub pen: crate::pen::Pen,
+    /// A ring around something that joins nothing yet. The next one on the same part is joined to it.
+    pub waiting: Vec<glam::Vec3>,
+    pub waiting_part: u32,
     pub filling: crate::fill::Filling,
     pub topo: Option<Arc<crate::mesh::Topo>>,
     pub live: Option<crate::mesh::Live>,
@@ -258,6 +261,8 @@ impl App {
             chosen: Chosen::default(),
             show: Show::Quads,
             pen: Default::default(),
+            waiting: Vec::new(),
+            waiting_part: 0,
             filling: Default::default(),
             picked: app_retopo::hand::Picked { kind: app_retopo::hand::Kind::Point, ..Default::default() },
             topo: None,
@@ -388,6 +393,11 @@ impl App {
     pub fn undo(&mut self, back: bool) {
         // Dots that are no face yet, and marks for quads he has not accepted, are not in the project: they go one by one.
         if back && self.pen.dots.pop().is_some() {
+            self.hold = Hold::None;
+            return;
+        }
+        if back && !self.waiting.is_empty() {
+            self.waiting.clear();
             self.hold = Hold::None;
             return;
         }

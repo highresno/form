@@ -13,6 +13,8 @@
 | Step | one change on top of the automatic quads | `app_retopo::Step` |
 | Mark, offer | where automatic quads are wanted, and the quads he sees before he accepts them | `app_retopo::fill`, `app/src/fill.rs` |
 | Shape (in Retopo) | an outline laid into the mesh with quads inside; not the shapes in "Text and shapes" | `app_retopo::shape`, `app/src/shape.rs` |
+| Strip, ring around | quads along a drawn line; a ring of points where something round is cut across | `app_retopo::strip`, `app_retopo::around`, `app/src/strip.rs` |
+| Under | the model and the mesh that new quads are laid on and beside | `app_retopo::under` |
 | Odd point | where not four quads meet | `field.rs` |
 | Island, seam | a piece of the flat map, and a cut | `app_uv` |
 | Mask | where a layer shows; generated or painted | `app_project::layers` |

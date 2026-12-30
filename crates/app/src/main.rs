@@ -24,6 +24,7 @@ mod settings;
 mod shape;
 mod shelf;
 mod start;
+mod strip;
 mod tools;
 mod updates;
 mod view;

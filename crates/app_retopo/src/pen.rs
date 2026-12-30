@@ -30,6 +30,13 @@ pub struct Open {
     pub up: Vec3,
 }
 
+impl Open {
+    /// Which way the free side is.
+    pub fn out(&self) -> Vec3 {
+        self.out
+    }
+}
+
 pub fn open_edges(mesh: &QuadMesh, edges: &Edges) -> Vec<Open> {
     let all = edges.ends.iter().zip(&edges.faces).filter(|(_, f)| f[1] == NONE && f[0] != NONE);
     all.map(|(e, f)| free_side(mesh, *e, f[0] as usize)).collect()

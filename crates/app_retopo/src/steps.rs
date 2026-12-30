@@ -29,6 +29,9 @@ pub enum Step {
         path: Vec<Vec3>,
         radius: f32,
         amount: f32,
+        /// The way it is done now. Steps from before are done as they were.
+        #[serde(default)]
+        even: bool,
     },
     AddLoop {
         at: Vec3,
@@ -76,8 +79,9 @@ impl Step {
                 Self::Density { path: path.iter().map(point).collect(), radius: *radius, finer: *finer }
             }
             Self::Move { at, by, radius } => Self::Move { at: point(at), by: way(by), radius: *radius },
-            Self::Relax { path, radius, amount } => {
-                Self::Relax { path: path.iter().map(point).collect(), radius: *radius, amount: *amount }
+            Self::Relax { path, radius, amount, even } => {
+                let path = path.iter().map(point).collect();
+                Self::Relax { path, radius: *radius, amount: *amount, even: *even }
             }
             // Turned the other way, the place along the edge is the same.
             Self::AddLoop { at, along, place } => Self::AddLoop { at: point(at), along: way(along), place: *place },
@@ -107,9 +111,15 @@ impl Step {
                 }
                 any
             }
-            Self::Relax { path, radius, amount } => {
+            Self::Relax { path, radius, amount, even } => {
                 let part: Vec<f32> = mesh.points.iter().map(|p| fall(from_path(path, *p) / radius) * amount).collect();
-                relax(mesh, ground, &part, 5);
+                if *even {
+                    // The longer he rubs, the more it does.
+                    let long: f32 = path.windows(2).map(|p| p[0].distance(p[1])).sum();
+                    even_out(mesh, ground, &part, (6.0 + long / radius.max(1e-9) * 3.0).min(30.0) as usize);
+                } else {
+                    relax(mesh, ground, &part, 5);
+                }
                 part.iter().any(|p| *p > 0.0)
             }
             Self::AddLoop { at, along, place } => {
@@ -223,6 +233,112 @@ pub fn relax(mesh: &mut QuadMesh, ground: Option<&Bvh>, part: &[f32], rounds: us
         for i in 0..count {
             if part[i] > 0.0 && !is_held[i] && sum[i].1 > 0.0 {
                 mesh.points[i] = land(ground, mesh.points[i].lerp(sum[i].0 / sum[i].1, part[i] * 0.6));
+            }
+        }
+    }
+}
+
+/// The neighbours along the rim or a sharp edge, for each point that can slide along one.
+enum Hold {
+    Free,
+    Slides([u32; 2]),
+    Stays,
+}
+
+fn holds(mesh: &QuadMesh, edges: &Edges) -> Vec<Hold> {
+    let mut along: Vec<Vec<u32>> = vec![Vec::new(); mesh.points.len()];
+    for (&[a, b], faces) in edges.ends.iter().zip(&edges.faces) {
+        let is_sharp = faces[1] == NONE || {
+            let [f, g] = faces.map(|f| mesh.area_normal(f as usize).normalize_or_zero());
+            // One that lies turned over on its neighbour is a fold and no edge.
+            (-0.9..0.6).contains(&f.dot(g))
+        };
+        if is_sharp {
+            along[a as usize].push(b);
+            along[b as usize].push(a);
+        }
+    }
+    let one = |(i, own): (usize, &Vec<u32>)| match own[..] {
+        [] => Hold::Free,
+        [a, b] => {
+            let p = mesh.points[i];
+            let (from, to) = (p - mesh.points[a as usize], mesh.points[b as usize] - p);
+            if from.normalize_or_zero().dot(to.normalize_or_zero()) > 0.7 { Hold::Slides([a, b]) } else { Hold::Stays }
+        }
+        _ => Hold::Stays,
+    };
+    along.iter().enumerate().map(one).collect()
+}
+
+/// Makes the quads as square and as alike as they can be, as much as `part` says. Points at the rim and on sharp edges
+/// slide along them, corners stay.
+pub fn even_out(mesh: &mut QuadMesh, ground: Option<&Bvh>, part: &[f32], rounds: usize) {
+    let edges = mesh.edges();
+    let count = mesh.points.len();
+    let holds = holds(mesh, &edges);
+    // Only what he touches is looked at.
+    let is_near = |f: &&[u32; 4]| QuadMesh::corners(f).iter().any(|i| part[*i as usize] > 0.0);
+    let faces: Vec<[u32; 4]> = mesh.faces.iter().filter(is_near).copied().collect();
+    let own_edges: Vec<[u32; 2]> =
+        edges.ends.iter().filter(|e| e.iter().any(|i| part[*i as usize] > 0.0)).copied().collect();
+    let own: Vec<usize> = (0..count).filter(|i| part[*i] > 0.0).collect();
+    for _ in 0..rounds {
+        let mut sum = vec![(Vec3::ZERO, 0.0f32); count];
+        for [a, b] in own_edges.iter().map(|e| e.map(|i| i as usize)) {
+            for (x, y) in [(a, b), (b, a)] {
+                sum[x].0 += mesh.points[y];
+                sum[x].1 += 1.0;
+            }
+        }
+        // What is turned over is turned back, the way it looks around there.
+        let mut looks = vec![Vec3::ZERO; count];
+        for f in &faces {
+            let c = QuadMesh::corners(f);
+            let at = |i: usize| mesh.points[c[i] as usize];
+            let own = (1..c.len() - 1).map(|i| (at(i) - at(0)).cross(at(i + 1) - at(0))).sum::<Vec3>();
+            c.iter().for_each(|i| looks[*i as usize] += own);
+        }
+        let mut square = vec![(Vec3::ZERO, 0.0f32); count];
+        for f in &faces {
+            let c = QuadMesh::corners(f);
+            let n = c.len();
+            let at = |i: usize| mesh.points[c[i % n] as usize];
+            let middle = (0..n).map(at).sum::<Vec3>() / n as f32;
+            let up = (0..n).map(|i| (at(i) - middle).cross(at(i + 1) - middle)).sum::<Vec3>().normalize_or_zero();
+            let around = c.iter().map(|i| looks[*i as usize]).sum::<Vec3>();
+            let up = if up.dot(around) < 0.0 { -up } else { up };
+            let turn = |i: usize| glam::Quat::from_axis_angle(up, std::f32::consts::TAU * i as f32 / n as f32);
+            if up == Vec3::ZERO {
+                continue;
+            }
+            // The even one that lies closest to it.
+            let first = (0..n).map(|i| turn(i).inverse() * (at(i) - middle)).sum::<Vec3>() / n as f32;
+            for i in 0..n {
+                let slot = &mut square[c[i] as usize];
+                slot.0 += middle + turn(i) * first;
+                slot.1 += 1.0;
+            }
+        }
+        let old = mesh.points.clone();
+        for &i in &own {
+            let by = part[i].min(1.0) * 0.6;
+            match holds[i] {
+                Hold::Stays => {}
+                Hold::Free if sum[i].1 > 0.0 && square[i].1 > 0.0 => {
+                    let to = sum[i].0 / sum[i].1 * 0.5 + square[i].0 / square[i].1 * 0.5;
+                    mesh.points[i] = land(ground, old[i].lerp(to, by));
+                }
+                Hold::Free => {}
+                Hold::Slides([a, b]) => {
+                    let (a, b) = (old[a as usize], old[b as usize]);
+                    let to = old[i].lerp((a + b) / 2.0, by);
+                    let on = |from: Vec3| {
+                        let d = from - old[i];
+                        old[i] + d * ((to - old[i]).dot(d) / d.length_squared().max(1e-30)).clamp(0.0, 0.9)
+                    };
+                    let (x, y) = (on(a), on(b));
+                    mesh.points[i] = if x.distance(to) < y.distance(to) { x } else { y };
+                }
             }
         }
     }
@@ -511,6 +627,32 @@ mod tests {
         let e = nearest_edge(&mesh, &edges, Vec3::new(0.92, 0.38, flat), Vec3::new(-0.38, 0.92, 0.0)).unwrap_or(0);
         assert!(remove_loop(&mut mesh, &edges, e));
         assert_eq!((mesh.faces.len(), mesh.points.len()), (before.faces.len(), before.points.len()));
+    }
+
+    #[test]
+    fn relax_makes_quads_square_and_keeps_the_rim() {
+        let mut mesh = QuadMesh::default();
+        for y in 0..7 {
+            for x in 0..7 {
+                let is_in = (1..6).contains(&x) && (1..6).contains(&y);
+                let off = if is_in { ((x * 5 + y * 3) % 7) as f32 * 0.1 - 0.3 } else { 0.0 };
+                let slid = if y == 0 && x == 3 { 0.4 } else { 0.0 };
+                mesh.points.push(Vec3::new(x as f32 + off + slid, y as f32 - off, 0.0));
+            }
+        }
+        for y in 0..6 {
+            for x in 0..6 {
+                let i = y * 7 + x;
+                mesh.faces.push([i, i + 1, i + 8, i + 7]);
+                mesh.part.push(0);
+            }
+        }
+        // One is pulled over its neighbours.
+        mesh.points[24] += Vec3::new(1.6, 0.3, 0.0);
+        even_out(&mut mesh, None, &[1.0; 49], 30);
+        for (i, p) in mesh.points.iter().enumerate() {
+            assert!(p.distance(Vec3::new((i % 7) as f32, (i / 7) as f32, 0.0)) < 0.05, "{i} {p}");
+        }
     }
 
     #[test]

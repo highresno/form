@@ -108,7 +108,7 @@ impl<'a> Own<'a> {
 }
 
 /// The rims of some faces, each once around, the way the faces beside them go.
-fn rims(faces: &[[u32; 4]]) -> Vec<Vec<u32>> {
+pub(crate) fn rims(faces: &[[u32; 4]]) -> Vec<Vec<u32>> {
     let all: HashSet<(u32, u32)> = faces.iter().flat_map(sides).collect();
     let mut open: Vec<(u32, u32)> = all.iter().filter(|(a, b)| !all.contains(&(*b, *a))).copied().collect();
     open.sort_unstable();
