@@ -42,6 +42,7 @@ impl App {
         let d = self.doc.as_ref()?;
         let (source, size) = (&d.loaded.model.source, d.loaded.model.size);
         let (points, more): (Vec<Vec3>, f32) = match self.workspace {
+            Workspace::Retopo if !self.picked.is_empty() => (self.picked_points(), size * 0.03),
             Workspace::Retopo => {
                 if let Some(id) = self.chosen.step {
                     let step = d.store.get().retopo.steps.iter().find(|s| s.id == id)?;

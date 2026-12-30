@@ -40,6 +40,10 @@ impl Picture {
             line.b.map(f32::to_bits).hash(&mut state);
             (line.width.to_bits(), line.color).hash(&mut state);
         }
+        for fill in scene.fills {
+            fill.corners.map(|p| p.to_array().map(f32::to_bits)).hash(&mut state);
+            fill.color.hash(&mut state);
+        }
         let state = Some(state.finish());
         if state != self.state {
             self.state = state;

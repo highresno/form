@@ -25,6 +25,8 @@ pub struct Settings {
     /// How far around a point that is moved the others follow.
     pub move_reach: f32,
     pub finer: f32,
+    /// How the quads look over the model.
+    pub mesh_look: crate::mesh::MeshLook,
     pub smooth: f32,
     pub whole_seam: bool,
     /// What a press with the selection takes, and how sharp an edge it stops at, in degrees.
@@ -55,6 +57,7 @@ impl Default for Settings {
             reach: 0.08,
             move_reach: 0.0,
             finer: 1.6,
+            mesh_look: Default::default(),
             smooth: 0.6,
             whole_seam: true,
             pick_by: Default::default(),

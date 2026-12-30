@@ -51,7 +51,13 @@ impl App {
         heading(ui, label("bake.models"));
         let others = &project.others;
         let new_quads = label("bake.new_quads").to_owned();
-        let low = if project.retopo.keep { loaded.low.name.clone() } else { new_quads };
+        let low = if project.retopo.is_by_hand() {
+            label("retopo.hand").to_owned()
+        } else if project.retopo.keep {
+            loaded.low.name.clone()
+        } else {
+            new_quads
+        };
         for (want, code, name, has_other) in [
             (Want::High, "bake.high", loaded.high.source.name.clone(), others.high.is_some()),
             (Want::Low, "bake.low", low, others.low.is_some()),

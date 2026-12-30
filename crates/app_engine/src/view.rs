@@ -24,6 +24,8 @@ pub enum Mode {
     Map,
     Islands,
     Parts,
+    /// The quads in a colour of their own, over the model or alone.
+    Quads,
 }
 
 /// One map alone.
@@ -77,8 +79,16 @@ pub struct Line {
     pub color: [u8; 4],
 }
 
+/// A triangle that is laid over the model in a colour: what is chosen, or what is on its way.
+#[derive(Clone, Copy, Debug)]
+pub struct Fill {
+    pub corners: [Vec3; 3],
+    /// Red, green, blue, cover.
+    pub color: [u8; 4],
+}
+
 /// How many numbers `View` in view.wgsl takes. All passes in that file get as many.
-pub(crate) const VIEW: usize = 40;
+pub(crate) const VIEW: usize = 52;
 
 /// What something he drags will lie on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,6 +121,11 @@ pub struct Look {
     pub aim: Option<Aim>,
     /// How far lines are brought towards the eye, as part of the size of the model.
     pub lift: f32,
+    /// The model is seen where there are no quads over it, and through them as much as `quads` lets it.
+    pub under: bool,
+    /// The colour of quads and of triangles in `Mode::Quads`, and how much they cover. Nothing: only their lines.
+    pub quads: [f32; 4],
+    pub triangles: [f32; 4],
 }
 
 impl Default for Look {
@@ -129,6 +144,9 @@ impl Default for Look {
             picked: false,
             aim: None,
             lift: 0.002,
+            under: false,
+            quads: [0.6, 0.6, 0.63, 1.0],
+            triangles: [0.6, 0.6, 0.63, 1.0],
         }
     }
 }
@@ -151,6 +169,7 @@ pub(crate) struct Shown {
     line: Pass,
     behind: Pass,
     line_flat: Pass,
+    fill: Pass,
     sheet: Pass,
     pick: Pass,
     pick_flat: Pass,
@@ -172,6 +191,7 @@ impl Shown {
         let on = |vertex, corners, depth, blend| Way { vertex, corners, depth, blend, samples: SAMPLES, ..SCREEN };
         let to = [F::Rgba8Unorm];
         let lines = |depth| on("line", false, depth, Some(OVER));
+        let lines_of = |vertex| on(vertex, false, Some((false, wgpu::CompareFunction::LessEqual)), Some(OVER));
         let single = |vertex, corners, depth| Way { vertex, corners, depth, ..SCREEN };
         let ants = gpu.module("ants", &[crate::ON_SCREEN, include_str!("shaders/ants.wgsl")].concat());
         let env = gpu.module("env", &[crate::ON_SCREEN, include_str!("shaders/env.wgsl")].concat());
@@ -183,6 +203,7 @@ impl Shown {
             line: gpu.pass(module, "stroke", &slots, &to, lines(Some((false, wgpu::CompareFunction::LessEqual)))),
             behind: gpu.pass(module, "stroke", &slots, &to, lines(Some((false, wgpu::CompareFunction::Greater)))),
             line_flat: gpu.pass(module, "stroke", &slots, &to, lines(Some((false, wgpu::CompareFunction::Always)))),
+            fill: gpu.pass(module, "filled", &slots, &to, lines_of("fill")),
             sheet: gpu.pass(
                 module,
                 "paper",
@@ -239,6 +260,7 @@ pub struct Scene<'a> {
     pub lines: &'a [Line],
     /// Lines that are new for every picture.
     pub more: &'a [Line],
+    pub fills: &'a [Fill],
 }
 
 impl Engine {
@@ -339,6 +361,15 @@ impl Engine {
         }
         let more: Vec<Line> = scene.more.iter().map(to_card).collect();
         let more_list = gpu.list(&more);
+        let fills: Vec<Line> = scene
+            .fills
+            .iter()
+            .flat_map(|f| {
+                let [a, b, c] = f.corners.map(|p| moved.point(p).into());
+                [Line { a, width: 0.0, b, color: f.color }, Line { a: c, width: 0.0, b: c, color: f.color }]
+            })
+            .collect();
+        let fill_list = gpu.list(&fills);
         let clip = scene.clip * Mat4::from_translation(moved.middle) * Mat4::from_scale(Vec3::splat(1.0 / moved.scale));
         let look = &scene.look;
         let eye = if scene.ortho { scene.eye.normalize_or_zero() } else { moved.point(scene.eye) };
@@ -353,6 +384,7 @@ impl Engine {
             Mode::Map if has_maps && (look.channel.is_baked() || self.stack.out.is_some()) => 2.0,
             Mode::Islands => 3.0,
             Mode::Parts => 4.0,
+            Mode::Quads => 5.0,
             _ => 0.0,
         };
         let mut n = [0.0f32; VIEW];
@@ -373,6 +405,9 @@ impl Engine {
             Some(Aim::Part(_)) => 3.0,
         };
         n[37] = if let Some(Aim::Part(part)) = look.aim { part as f32 } else { -1.0 };
+        n[40..44].copy_from_slice(&look.quads);
+        n[44..48].copy_from_slice(&look.triangles);
+        n[48] = if look.under { lift * 0.85 } else { 0.0 };
         let Some((_, still, still_count)) = &self.shown.lines else { return };
         let empty = gpu.list::<u32>(&[]);
         let triangles = self.ground.as_ref().map_or(&empty, |g| &g.triangles);
@@ -417,11 +452,25 @@ impl Engine {
                 p.set_pipeline(&s.source.pipeline);
                 p.set_bind_group(0, &give(&s.source, &n, still), &[]);
                 p.draw(0..ground.count * 3, 0..1);
-            } else if let Some(skin) = &self.skin {
-                p.set_pipeline(&s.mesh.pipeline);
-                p.set_bind_group(0, &give(&s.mesh, &n, still), &[]);
-                p.set_vertex_buffer(0, skin.corners.slice(..));
-                p.draw(0..skin.count, 0..1);
+            } else {
+                if let (true, Some(ground)) = (look.under, &self.ground) {
+                    let mut plain = n;
+                    plain[20] = 0.0;
+                    p.set_pipeline(&s.source.pipeline);
+                    p.set_bind_group(0, &give(&s.source, &plain, still), &[]);
+                    p.draw(0..ground.count * 3, 0..1);
+                }
+                if let Some(skin) = self.skin.as_ref().filter(|_| !look.under || look.quads[3] > 0.0) {
+                    p.set_pipeline(&s.mesh.pipeline);
+                    p.set_bind_group(0, &give(&s.mesh, &n, still), &[]);
+                    p.set_vertex_buffer(0, skin.corners.slice(..));
+                    p.draw(0..skin.count, 0..1);
+                }
+            }
+            if !fills.is_empty() {
+                p.set_pipeline(&s.fill.pipeline);
+                p.set_bind_group(0, &give(&s.fill, &n, &fill_list), &[]);
+                p.draw(0..fills.len() as u32 / 2 * 3, 0..1);
             }
             for (list, count, is_more) in [(still, *still_count, false), (&more_list, more.len() as u32, true)] {
                 if count == 0 {

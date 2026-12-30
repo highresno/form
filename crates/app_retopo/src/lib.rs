@@ -4,6 +4,7 @@
 mod even;
 mod field;
 mod guide;
+pub mod hand;
 mod line_up;
 mod map;
 mod mirror;

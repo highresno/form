@@ -56,8 +56,8 @@ pub(crate) struct Packed {
 }
 
 /// 2: masks are painted with greys and lie apart from the content. 3: there is another model in it, which those from
-/// before would have lost without a word.
-const FORMAT: u32 = 3;
+/// before would have lost without a word. 4: a mesh he has worked on by hand.
+const FORMAT: u32 = 4;
 
 fn in_rows(quads: &[bool]) -> Vec<u32> {
     let (mut rows, mut i) = (Vec::new(), 0);
@@ -125,7 +125,11 @@ pub(crate) fn unpack(about: Packed, body: &[u8]) -> Option<Source> {
 
 pub fn save(path: &Path, project: &Project, model: &Model) -> Result<(), FileError> {
     let mut body = Vec::new();
-    let format = if project.others.is_empty() { 2 } else { FORMAT };
+    let format = match (&project.retopo.hand, project.others.is_empty()) {
+        (Some(_), _) => FORMAT,
+        (None, false) => 3,
+        (None, true) => 2,
+    };
     let head = Head { format, project: project.clone(), model: pack(&model.source, &mut body) };
     let head = serde_json::to_vec(&head).map_err(|e| FileError::Io(e.into()))?;
     let mut out = Vec::with_capacity(head.len() + body.len() + 16);

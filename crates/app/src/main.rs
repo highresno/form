@@ -12,7 +12,9 @@ mod home;
 mod islands;
 mod keys;
 mod layout;
+mod mesh;
 mod own;
+mod pad;
 mod panels;
 mod pick;
 mod picture;
@@ -28,6 +30,7 @@ use app_labels::label;
 use app_ui_kit::tokens;
 use eframe::egui_wgpu::{self, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The ways to reach the card, in the order they are tried. Each is tried in a program of its own, since a window can
 /// only be opened once.
@@ -56,7 +59,7 @@ fn main() {
     }
 }
 
-fn open(way: usize) -> eframe::Result {
+fn open(way: usize) -> Result<(), String> {
     let [w, h] = tokens::WINDOW;
     let [least_w, least_h] = tokens::WINDOW_LEAST;
     let mut window = egui::ViewportBuilder::default()
@@ -73,14 +76,24 @@ fn open(way: usize) -> eframe::Result {
         wgpu_options: WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(card(way)), ..Default::default() },
         ..Default::default()
     };
-    eframe::run_native(
+    let is_open = Arc::new(AtomicBool::new(false));
+    let opened = is_open.clone();
+    let events = winit::event_loop::EventLoop::<eframe::UserEvent>::with_user_event();
+    let events = { events }.build().map_err(|e| e.to_string())?;
+    let app = eframe::create_native(
         label("app.window"),
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             tokens::install(&cc.egui_ctx);
-            Ok(Box::new(app::App::new(cc)?))
+            let app = app::App::new(cc)?;
+            opened.store(true, Ordering::Relaxed);
+            Ok(Box::new(app))
         }),
-    )
+        &events,
+    );
+    events.run_app(&mut pad::Listens(app)).map_err(|e| e.to_string())?;
+    // Why it did not open is in the log.
+    if is_open.load(Ordering::Relaxed) { Ok(()) } else { Err(WAYS.get(way).copied().unwrap_or_default().to_owned()) }
 }
 
 /// The fastest card, with everything it can do.

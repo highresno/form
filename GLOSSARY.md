@@ -9,6 +9,7 @@
 | High poly, low poly | the model that is baked from, and the one baked onto | `Project::others`, `Loaded::high`, `Loaded::low` |
 | Given map | a map from a file in place of a baked one | `Bake::given`, `given.rs` |
 | Mesh from file | the model used just as it came | `Retopo::keep`, `shape.rs` |
+| Edited mesh | the mesh he works on by hand | `Retopo::hand`, `app_retopo::hand`, `mesh.rs` |
 | Step | one change on top of the automatic quads | `app_retopo::Step` |
 | Odd point | where not four quads meet | `field.rs` |
 | Island, seam | a piece of the flat map, and a cut | `app_uv` |

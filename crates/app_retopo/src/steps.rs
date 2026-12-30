@@ -1,8 +1,9 @@
 //! What he does to the quads by hand. Every step says where on the model it is, so it still fits when the quads under
 //! it are made anew.
 
+use crate::hand::HandMesh;
 use app_mesh::{Bvh, Edges, NONE, QuadMesh};
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -84,8 +85,9 @@ impl Step {
         }
     }
 
-    /// Does it to the mesh. False when there is nothing it fits on.
-    pub fn apply(&self, mesh: &mut QuadMesh, ground: &Bvh) -> bool {
+    /// Does it to the mesh, and lays it on the ground if there is one. False when there is nothing it fits on.
+    pub fn apply(&self, hand: &mut HandMesh, ground: Option<&Bvh>) -> bool {
+        let HandMesh { mesh, uvs } = hand;
         match self {
             Self::Guide { .. } | Self::Density { .. } => true,
             Self::Move { at, by, radius } => {
@@ -115,11 +117,11 @@ impl Step {
                 let Some(e) = nearest_edge(mesh, &edges, *at, *along) else { return false };
                 let [a, b] = edges.ends[e as usize].map(|i| mesh.points[i as usize]);
                 let place = if (b - a).dot(*along) < 0.0 { 1.0 - place } else { *place };
-                add_loop(mesh, &edges, e, place, Some(ground))
+                add_loop_on(mesh, uvs, &edges, e, place, ground)
             }
             Self::RemoveLoop { at, along } => {
                 let edges = mesh.edges();
-                nearest_edge(mesh, &edges, *at, *along).is_some_and(|e| remove_loop(mesh, &edges, e))
+                nearest_edge(mesh, &edges, *at, *along).is_some_and(|e| remove_loop_on(mesh, uvs, &edges, e))
             }
         }
     }
@@ -131,8 +133,45 @@ fn fall(far: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn land(ground: &Bvh, p: Vec3) -> Vec3 {
-    ground.nearest(p).map_or(p, |n| n.point)
+fn land(ground: Option<&Bvh>, p: Vec3) -> Vec3 {
+    ground.and_then(|g| g.nearest(p)).map_or(p, |n| n.point)
+}
+
+/// Does it here and behind every mirror.
+pub fn apply_on_all_sides(hand: &mut HandMesh, step: &Step, mirrors: &[(usize, f32)], ground: Option<&Bvh>) -> bool {
+    let mut all = vec![step.clone()];
+    for &(axis, at) in mirrors {
+        let more: Vec<Step> = all.iter().map(|s| s.mirrored(axis, at)).collect();
+        all.extend(more);
+    }
+    let is_loop = matches!(step, Step::AddLoop { .. } | Step::RemoveLoop { .. });
+    let mut any = false;
+    for (i, step) in all.iter().enumerate() {
+        if hand.mesh.faces.is_empty() {
+            break;
+        }
+        // A loop that goes around both sides is only added once.
+        if is_loop && i > 0 && any && goes_through(&hand.mesh, step, &all[0]) {
+            continue;
+        }
+        any |= step.apply(hand, ground);
+    }
+    any
+}
+
+/// Whether the mirrored step would work on the loop the first one has made.
+fn goes_through(mesh: &QuadMesh, mirrored: &Step, first: &Step) -> bool {
+    let (Step::AddLoop { at, along, .. } | Step::RemoveLoop { at, along }) = mirrored else { return false };
+    let (Step::AddLoop { at: old, .. } | Step::RemoveLoop { at: old, .. }) = first else { return false };
+    if at.distance(*old) < 1e-4 {
+        return true;
+    }
+    let Step::AddLoop { .. } = mirrored else { return false };
+    let edges = mesh.edges();
+    let Some(e) = nearest_edge(mesh, &edges, *at, *along) else { return false };
+    let [a, b] = edges.ends[e as usize].map(|i| mesh.points[i as usize]);
+    // The edge was just cut in two there: one of its ends lies at the place itself.
+    a.distance(*at).min(b.distance(*at)) < a.distance(b) * 0.05
 }
 
 pub fn from_path(path: &[Vec3], p: Vec3) -> f32 {
@@ -160,7 +199,7 @@ pub fn nearest_edge(mesh: &QuadMesh, edges: &Edges, p: Vec3, along: Vec3) -> Opt
 }
 
 /// Moves points towards the middle of their neighbours, as much as `part` says, and back onto the model.
-pub fn relax(mesh: &mut QuadMesh, ground: &Bvh, part: &[f32], rounds: usize) {
+pub fn relax(mesh: &mut QuadMesh, ground: Option<&Bvh>, part: &[f32], rounds: usize) {
     let edges = mesh.edges();
     let count = mesh.points.len();
     let mut is_held = vec![false; count];
@@ -222,6 +261,17 @@ pub fn ring(mesh: &QuadMesh, edges: &Edges, start: u32) -> (Vec<(u32, u32)>, boo
 
 /// A new line of edges through all quads beside each other. `place` is how far along the edge, from its first end.
 pub fn add_loop(mesh: &mut QuadMesh, edges: &Edges, start: u32, place: f32, ground: Option<&Bvh>) -> bool {
+    add_loop_on(mesh, &mut Vec::new(), edges, start, place, ground)
+}
+
+fn add_loop_on(
+    mesh: &mut QuadMesh,
+    uvs: &mut Vec<[Vec2; 4]>,
+    edges: &Edges,
+    start: u32,
+    place: f32,
+    ground: Option<&Bvh>,
+) -> bool {
     let (faces, _) = ring(mesh, edges, start);
     if faces.is_empty() {
         return false;
@@ -230,6 +280,8 @@ pub fn add_loop(mesh: &mut QuadMesh, edges: &Edges, start: u32, place: f32, grou
     let mut visits: std::collections::BTreeMap<u32, Vec<u32>> = std::collections::BTreeMap::new();
     faces.iter().for_each(|&(f, e)| visits.entry(f).or_default().push(e));
     let mut made: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+    // Between which two points each new one lies, and how far along.
+    let mut on: std::collections::HashMap<u32, (u32, u32, f32)> = std::collections::HashMap::new();
     // Which end of each edge is on the side of the first end of the first edge.
     let mut from: std::collections::HashMap<u32, u32> =
         std::collections::HashMap::from([(start, edges.ends[start as usize][0])]);
@@ -256,21 +308,24 @@ pub fn add_loop(mesh: &mut QuadMesh, edges: &Edges, start: u32, place: f32, grou
         let b = if x == a { y } else { x };
         let p = mesh.points[a as usize].lerp(mesh.points[b as usize], place.clamp(0.02, 0.98));
         made.insert(e, mesh.points.len() as u32);
-        mesh.points.push(ground.map_or(p, |g| land(g, p)));
+        mesh.points.push(land(ground, p));
+        on.insert(mesh.points.len() as u32 - 1, (a, b, place.clamp(0.02, 0.98)));
     }
     for (&f, through) in &visits {
         let face = mesh.faces[f as usize];
         let part = mesh.part[f as usize];
+        let first = mesh.faces.len();
         let e = through[0];
         let mids = edges.of_face[f as usize].map(|e| made.get(&e).copied());
         if let (true, [Some(k), Some(l), Some(m), Some(n)]) = (through.len() > 1, mids) {
             let [a, b, c, d] = face;
             let x = mesh.points.len() as u32;
             let middle = [k, l, m, n].map(|i| mesh.points[i as usize]).iter().sum::<Vec3>() / 4.0;
-            mesh.points.push(ground.map_or(middle, |g| land(g, middle)));
+            mesh.points.push(land(ground, middle));
             mesh.faces[f as usize] = [a, k, x, n];
             mesh.faces.extend([[k, b, l, x], [x, l, c, m], [n, x, m, d]]);
             mesh.part.extend([part; 3]);
+            place_new(mesh, uvs, &on, f, face, first);
             continue;
         }
         let i = edges.of_face[f as usize].iter().position(|&x| x == e).unwrap_or(0);
@@ -286,8 +341,29 @@ pub fn add_loop(mesh: &mut QuadMesh, edges: &Edges, start: u32, place: f32, grou
             mesh.faces.push([m, b, c, n]);
         }
         mesh.part.push(part);
+        place_new(mesh, uvs, &on, f, face, first);
     }
     true
+}
+
+/// The place on the map for a face that was cut, `old`, and for its other pieces, from `first` on.
+fn place_new(
+    mesh: &QuadMesh,
+    uvs: &mut Vec<[Vec2; 4]>,
+    on: &std::collections::HashMap<u32, (u32, u32, f32)>,
+    face: u32,
+    old: [u32; 4],
+    first: usize,
+) {
+    let Some(&was) = uvs.get(face as usize) else { return };
+    let corner = |p: u32| old.iter().position(|o| *o == p).map(|k| was[k]);
+    let middle = was.iter().sum::<Vec2>() / 4.0;
+    let place = |p: u32| {
+        let between = || on.get(&p).and_then(|&(a, b, t)| Some(corner(a)?.lerp(corner(b)?, t)));
+        if p == NONE { Vec2::ZERO } else { corner(p).or_else(between).unwrap_or(middle) }
+    };
+    uvs[face as usize] = mesh.faces[face as usize].map(place);
+    uvs.extend(mesh.faces[first..].iter().map(|f| f.map(place)));
 }
 
 /// The edges end to end through an edge. None when it stops at a point that is not regular.
@@ -331,6 +407,10 @@ pub fn line(mesh: &QuadMesh, edges: &Edges, start: u32) -> Option<Vec<u32>> {
 
 /// Takes a line of edges away: the two quads beside each become one.
 pub fn remove_loop(mesh: &mut QuadMesh, edges: &Edges, start: u32) -> bool {
+    remove_loop_on(mesh, &mut Vec::new(), edges, start)
+}
+
+fn remove_loop_on(mesh: &mut QuadMesh, uvs: &mut Vec<[Vec2; 4]>, edges: &Edges, start: u32) -> bool {
     let Some(all) = line(mesh, edges, start) else { return false };
     let mut used = std::collections::HashSet::new();
     let mut new = Vec::with_capacity(all.len());
@@ -354,6 +434,27 @@ pub fn remove_loop(mesh: &mut QuadMesh, edges: &Edges, start: u32) -> bool {
     if new.len() * 2 >= mesh.faces.len() {
         return false;
     }
+    let corner = |f: u32, p: u32| mesh.faces[f as usize].iter().position(|c| *c == p).map(|k| uvs[f as usize][k]);
+    // Where the map is cut along the line, the two sides lie far apart on it.
+    let is_whole = !uvs.is_empty()
+        && all.iter().all(|&e| {
+            let [f, g] = edges.faces[e as usize];
+            edges.ends[e as usize].iter().all(|&p| match (corner(f, p), corner(g, p)) {
+                (Some(a), Some(b)) => a.distance(b) < 1e-4,
+                _ => false,
+            })
+        });
+    if is_whole {
+        let places: Vec<[Vec2; 4]> = new
+            .iter()
+            .map(|&(f, g, [p, q, r, s])| {
+                [(f, p), (f, q), (g, r), (g, s)].map(|(f, p)| corner(f, p).unwrap_or_default())
+            })
+            .collect();
+        new.iter().zip(places).for_each(|((f, ..), place)| uvs[*f as usize] = place);
+    } else {
+        uvs.clear();
+    }
     let mut dead = vec![false; mesh.faces.len()];
     for (f, g, face) in new {
         mesh.faces[f as usize] = face;
@@ -363,9 +464,10 @@ pub fn remove_loop(mesh: &mut QuadMesh, edges: &Edges, start: u32) -> bool {
         *i += 1;
         !dead[*i - 1]
     };
-    let (mut i, mut j) = (0, 0);
+    let (mut i, mut j, mut k) = (0, 0, 0);
     mesh.faces.retain(|_| keep(&mut i));
     mesh.part.retain(|_| keep(&mut j));
+    uvs.retain(|_| keep(&mut k));
     mesh.compact();
     true
 }

@@ -29,6 +29,15 @@ pub const DANGER: Color32 = grey(0xFF_8F_66);
 pub const LOCKED: Color32 = grey(0xE8_C5_47);
 pub const ON_ACCENT: Color32 = grey(0x1C_1C_20);
 pub const AXES: [Color32; 3] = [grey(0xD8_50_5C), grey(0x76_A8_3C), grey(0x4C_86_DC)];
+/// Quads that are worked on: faces of four and of three, edges with nothing beside them, and points where three or five
+/// edges meet.
+pub const MESH_QUADS: Color32 = grey(0x5C_7C_A6);
+pub const MESH_TRIANGLES: Color32 = grey(0xD9_84_2E);
+pub const MESH_OPEN: Color32 = grey(0xE8_C5_47);
+pub const MESH_THREE: Color32 = grey(0x4F_8F_E8);
+pub const MESH_FIVE: Color32 = grey(0xEE_4C_5C);
+/// How much of the model the quads let through, seen as glass.
+pub const MESH_GLASS: f32 = 0.45;
 /// Under lines over the picture, so they are seen on anything.
 pub const HALO: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 140);
 pub const SCRIM: Color32 = Color32::from_rgba_premultiplied(4, 4, 5, 170);

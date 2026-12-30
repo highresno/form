@@ -10,6 +10,10 @@ struct View {
     hidden: vec4f,
     // where what he drags will lie: 1 everywhere, 2 on what is chosen, 3 on one part, and which
     aim: vec4f,
+    // the colours of quads and of triangles, and how much they cover
+    quads: vec4f, triangles: vec4f,
+    // how far the quads are lifted from the model under them
+    lift: vec4f,
 }
 struct Tri { a: vec3f, part: u32, b: vec3f, na: u32, c: vec3f, nb: u32, nc: u32, x: u32, y: u32, z: u32 }
 struct Line { a: vec3f, width: f32, b: vec3f, color: u32 }
@@ -31,11 +35,15 @@ struct Line { a: vec3f, width: f32, b: vec3f, color: u32 }
 
 struct V {
     @builtin(position) at: vec4f, @location(0) P: vec3f, @location(1) N: vec3f, @location(2) uv: vec2f,
-    @location(3) @interpolate(flat) id: u32, @location(4) T: vec4f,
+    @location(3) @interpolate(flat) id: u32, @location(4) T: vec4f, @location(5) @interpolate(flat) corners: u32,
 }
 @vertex fn mesh(@location(0) P: vec3f, @location(1) N: vec3f, @location(2) C: vec3f, @location(3) uv: vec2f,
-    @location(4) T: vec4f, @location(5) id: u32) -> V {
-    return V(u.clip * vec4f(P, 1.), P, N, uv, id, T);
+    @location(4) T: vec4f, @location(5) id: u32, @location(6) corners: u32) -> V {
+    let E = u.eye.xyz - P * u.eye.w;
+    let e = E / max(length(E), 1e-6);
+    // Not what looks away: a thin plate would let its back through.
+    let L = P + e * u.lift.x * smoothstep(0., .15, dot(N, e));
+    return V(u.clip * vec4f(L, 1.), P, N, uv, id, T, corners);
 }
 fn unpack(n: u32) -> vec3f {
     let e = unpack2x16snorm(n);
@@ -51,7 +59,7 @@ fn unpack(n: u32) -> vec3f {
     var n = t.na;
     if (i % 3u == 1u) { P = t.b; n = t.nb; }
     if (i % 3u == 2u) { P = t.c; n = t.nc; }
-    return V(u.clip * vec4f(P, 1.), P, unpack(n), vec2f(0.), t.part, vec4f(1., 0., 0., 1.));
+    return V(u.clip * vec4f(P, 1.), P, unpack(n), vec2f(0.), t.part, vec4f(1., 0., 0., 1.), 3u);
 }
 
 fn place(d: vec3f) -> vec2f { return vec2f(fract(atan2(d.y, d.x) / 6.2831853 + 1. + u.show.w), acos(clamp(d.z, -1., 1.)) / 3.14159265); }
@@ -155,6 +163,10 @@ fn aimed(c: vec3f, part: f32, uv: vec2f) -> vec3f {
         case 2u: { c = map; }
         case 3u: { c = clay(check, N, v.P); }
         case 4u: { c = clay(mix(vec3f(.6), paint_of(part), .5), N, v.P); }
+        case 5u: {
+            let own = select(u.quads, u.triangles, v.corners == 3u);
+            c = clay(mix(vec3f(.6, .6, .63), own.rgb, own.a), N, v.P);
+        }
         default: { c = clay(vec3f(.6, .6, .63), N, v.P); }
     }
     c = red(c, at);
@@ -164,16 +176,20 @@ fn aimed(c: vec3f, part: f32, uv: vec2f) -> vec3f {
 }
 
 fn lifted(d: vec3f) -> vec3f { return d / max(length(d), 1e-6) * u.chosen.w; }
-struct L { @builtin(position) at: vec4f, @location(0) color: vec4f, @location(1) side: f32, @location(2) half_: f32 }
+// A line without length is a dot, and then `end` goes across it the other way.
+struct L {
+    @builtin(position) at: vec4f, @location(0) color: vec4f, @location(1) side: f32, @location(2) half_: f32,
+    @location(3) end: f32, @location(4) @interpolate(flat) is_dot: u32,
+}
 @vertex fn line(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> L {
     let l = lines[i];
     // Towards the eye, so that the model does not cover the lines that lie on it.
     var a = u.clip * vec4f(l.a + lifted(u.eye.xyz - l.a * u.eye.w), 1.);
     var b = u.clip * vec4f(l.b + lifted(u.eye.xyz - l.b * u.eye.w), 1.);
     // Less than no width: not seen through the model.
-    if (l.width < 0. && u.window.x < 1.) { return L(vec4f(2., 2., 2., 1.), vec4f(0.), 0., 1.); }
+    if (l.width < 0. && u.window.x < 1.) { return L(vec4f(2., 2., 2., 1.), vec4f(0.), 0., 1., 0., 0u); }
     let near = 1e-3;
-    if (a.w < near && b.w < near) { return L(vec4f(2., 2., 2., 1.), vec4f(0.), 0., 1.); }
+    if (a.w < near && b.w < near) { return L(vec4f(2., 2., 2., 1.), vec4f(0.), 0., 1., 0., 0u); }
     if (a.w < near) { a = mix(a, b, (near - a.w) / (b.w - a.w)); }
     if (b.w < near) { b = mix(b, a, (near - b.w) / (a.w - b.w)); }
     let s = u.window.yz * .5;
@@ -185,14 +201,35 @@ struct L { @builtin(position) at: vec4f, @location(0) color: vec4f, @location(1)
     let end = f32(v == 1u || v == 2u || v == 4u);
     let side = select(-1., 1., v == 2u || v == 4u || v == 5u);
     var c = select(a, b, end > .5);
-    let off = (vec2f(-dir.y, dir.x) * side + dir * (end * 2. - 1.) * .35) * half_;
+    let is_dot = all(l.a == l.b);
+    let across = end * 2. - 1.;
+    let off = (vec2f(-dir.y, dir.x) * side + dir * across * select(.35, 1., is_dot)) * half_;
     c = vec4f(c.xy + off / s * c.w, c.z, c.w);
-    return L(c, unpack4x8unorm(l.color), side, half_);
+    return L(c, unpack4x8unorm(l.color), side, half_, across, u32(is_dot));
 }
 @fragment fn stroke(l: L) -> @location(0) vec4f {
+    if (l.is_dot == 1u) {
+        let far = (1. - length(vec2f(l.side, l.end))) * l.half_;
+        let a = clamp(far, 0., 1.) * l.color.a * u.window.x;
+        // A dark edge around it, so that it is seen on any colour.
+        let inside = clamp(far - min(1.25 * u.window.w, (l.half_ - 1.) * .3), 0., 1.);
+        return vec4f(l.color.rgb * inside * a, a);
+    }
     let a = clamp((1. - abs(l.side)) * l.half_, 0., 1.) * l.color.a * u.window.x;
     return vec4f(l.color.rgb * a, a);
 }
+
+struct Filled { @builtin(position) at: vec4f, @location(0) color: vec4f }
+/// Every triangle takes two lines: two corners and the colour in the first, the last corner in the other.
+@vertex fn fill(@builtin(vertex_index) i: u32) -> Filled {
+    let l = lines[i / 3u * 2u];
+    var P = l.a;
+    if (i % 3u == 1u) { P = l.b; }
+    if (i % 3u == 2u) { P = lines[i / 3u * 2u + 1u].a; }
+    // Over the quads, under the lines.
+    return Filled(u.clip * vec4f(P + lifted(u.eye.xyz - P * u.eye.w) * .92, 1.), unpack4x8unorm(l.color));
+}
+@fragment fn filled(f: Filled) -> @location(0) vec4f { return vec4f(f.color.rgb * f.color.a, f.color.a); }
 
 struct F { @builtin(position) at: vec4f, @location(0) uv: vec2f }
 @vertex fn sheet(@builtin(vertex_index) i: u32) -> F {

@@ -146,6 +146,7 @@ fn main() {
                     lines_key: 1,
                     lines: &[],
                     more: &[],
+                    fills: &[],
                 };
                 engine.draw(&mut view, &scene);
                 let bytes = engine.gpu.read(view.shown.as_ref().unwrap(), 4).unwrap();

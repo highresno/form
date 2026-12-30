@@ -74,9 +74,11 @@ pub struct GpuCorner {
     pub uv: [f32; 2],
     pub tangent: [f32; 4],
     pub id: u32,
+    /// Corners of the face it belongs to.
+    pub corners: u32,
 }
 
-const CORNER: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2, 4 => Float32x4, 5 => Uint32];
+const CORNER: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2, 4 => Float32x4, 5 => Uint32, 6 => Uint32];
 
 /// A picture on the card.
 #[derive(Clone)]

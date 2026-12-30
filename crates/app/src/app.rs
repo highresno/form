@@ -14,7 +14,7 @@ use egui::{Align2, Rect, Ui, pos2, vec2};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Workspace {
@@ -45,9 +45,14 @@ impl Workspace {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Show {
     Source,
-    Both,
     Quads,
 }
+
+/// How long he must rest before the flat map of what he works on by hand is made. With more faces than `HEAVY` it
+/// takes so long that it would be in his way.
+const RESTS: Duration = Duration::from_millis(1500);
+const RESTS_LONG: Duration = Duration::from_secs(20);
+const HEAVY: usize = 20_000;
 
 /// What is open.
 pub struct Doc {
@@ -57,6 +62,8 @@ pub struct Doc {
     pub shaped: Option<Box<Shaped>>,
     /// What was last asked for.
     asked: Option<(Arc<Project>, bool)>,
+    /// When that was.
+    asked_at: Instant,
     /// Counts new surfaces.
     pub surface_number: u64,
     /// The settings the maps were baked with, or are being baked with, and whether shade and edges are among them.
@@ -109,7 +116,14 @@ pub struct App {
     pub tool: [Tool; 4],
     pub chosen: Chosen,
     pub show: Show,
-    pub show_parts: bool,
+    /// What is chosen of the mesh in Retopo.
+    pub picked: app_retopo::hand::Picked,
+    pub topo: Option<Arc<crate::mesh::Topo>>,
+    pub live: Option<crate::mesh::Live>,
+    /// Where he pressed to turn the view with the first button.
+    pub turned_from: Option<egui::Pos2>,
+    /// Keys to the right on the keyboard that were pressed, where they are for the camera.
+    pub pad: Vec<(egui::Key, egui::Modifiers)>,
     pub docking: app_docking::Docking,
     /// Panels he wants to see, or not any more.
     pub toggled: Vec<app_docking::Panel>,
@@ -241,7 +255,11 @@ impl App {
             tool: [Tool::Select, Tool::Seam, Tool::Select, Tool::Brush],
             chosen: Chosen::default(),
             show: Show::Quads,
-            show_parts: false,
+            picked: app_retopo::hand::Picked { kind: app_retopo::hand::Kind::Point, ..Default::default() },
+            topo: None,
+            live: None,
+            turned_from: None,
+            pad: Vec::new(),
             docking: crate::layout::read(),
             toggled: Vec::new(),
             wanted: None,
@@ -366,8 +384,12 @@ impl App {
     pub fn undo(&mut self, back: bool) {
         let Some(d) = &mut self.doc else { return };
         self.hold = Hold::None;
+        self.live = None;
+        let faces = |d: &Doc| d.store.get().retopo.hand.as_ref().map(|h| h.0.mesh.faces.clone());
+        let old = faces(d);
         let name = if back { d.store.undo() } else { d.store.redo() };
         if let Some(name) = name {
+            self.tidy_picked(old.as_deref());
             let words = label(if back { "note.undone" } else { "note.redone" });
             self.say(if back { "undo" } else { "redo" }, format!("{words}: {}", label(name)));
         }
@@ -384,7 +406,7 @@ impl App {
     }
 
     pub fn go_to(&mut self, workspace: Workspace) {
-        self.hold = Hold::None;
+        self.cancel();
         self.hover = Hover::default();
         self.workspace = workspace;
         if self.settings.workspace != workspace as usize {
@@ -533,9 +555,11 @@ impl App {
                     path,
                     shaped: None,
                     asked: None,
+                    asked_at: Instant::now(),
                     surface_number: 0,
                     baked: None,
                 });
+                self.picked.clear();
                 self.flat = None;
                 self.pictures.iter_mut().for_each(Picture::forget);
                 if let Some(crate::work::Restored(kept)) = restored {
@@ -550,6 +574,8 @@ impl App {
             News::Brought { others, keep, by_part, is_near } => {
                 self.busy = None;
                 self.edit("done.model", |p| {
+                    // What he has made by hand lies over the old one. It is still there to go back to.
+                    p.retopo.by_hand &= p.others.low == others.low;
                     (p.others, p.retopo.keep, p.bake.by_part) = (others, keep, by_part);
                 });
                 if !is_near {
@@ -590,6 +616,11 @@ impl App {
                 if !Arc::ptr_eq(&shaped.loaded.base.source, &d.loaded.base.source) {
                     return;
                 }
+                // The flat map of a mesh he has changed since.
+                if !shaped.quick && d.store.get().retopo.is_by_hand() && !is_same_shape(&shaped.project, d.store.get())
+                {
+                    return;
+                }
                 // Text or shapes have changed: what the quads lie on is another.
                 if !Arc::ptr_eq(&shaped.loaded, &d.loaded) {
                     let was_empty = d.loaded.model.source.points.is_empty();
@@ -606,12 +637,15 @@ impl App {
                     (self.show_new, self.follow_words) = (false, false);
                 }
                 self.engine.set_surface(&shaped.surface);
-                d.shaped = Some(shaped);
+                let old = d.shaped.replace(shaped);
                 d.surface_number += 1;
                 d.baked = None;
                 self.baking = None;
                 self.laying = None;
                 self.hover = Hover::default();
+                if !self.doc.as_ref().is_some_and(|d| d.store.get().retopo.is_by_hand()) {
+                    self.tidy_picked(old.as_ref().map(|s| &*s.surface.mesh.faces));
+                }
             }
             News::Laid(done, of) => self.laying = Some(done as f32 / of.max(1) as f32),
             News::Exported(folder) => {
@@ -660,7 +694,7 @@ impl App {
     pub fn bake_settings(doc: &Doc) -> app_project::Bake {
         let project = doc.store.get();
         let mut bake = project.bake.clone();
-        if project.retopo.keep && project.forms.is_empty() && !doc.loaded.has_two() {
+        if project.retopo.is_from_file() && project.forms.is_empty() && !doc.loaded.has_two() {
             bake.cage = bake.cage.min(0.001);
         }
         bake
@@ -691,11 +725,30 @@ impl App {
         let is_moving_island = matches!(self.hold, Hold::Island(_));
         let Some(d) = &mut self.doc else { return };
         let now = d.store.get().clone();
-        let quick = d.store.is_dragging() && self.workspace == Workspace::Retopo;
+        let is_dragging = d.store.is_dragging();
+        // While he works on the mesh by hand its flat map waits until he rests, or goes where it is needed.
+        let rests = if now.retopo.hand.as_ref().is_some_and(|h| h.0.mesh.faces.len() > HEAVY && h.0.uvs.is_empty()) {
+            RESTS_LONG
+        } else {
+            RESTS
+        };
+        let is_busy = now.retopo.is_by_hand() && !self.has_map && d.asked_at.elapsed() < rests;
+        let quick = self.workspace == Workspace::Retopo && (is_dragging || is_busy);
+        if quick && !is_dragging {
+            self.post.ctx.request_repaint_after(rests.saturating_sub(d.asked_at.elapsed()) + Duration::from_millis(5));
+        }
         let is_asked = d.asked.as_ref().is_some_and(|(p, q)| *q == quick && is_same_shape(p, &now))
             // What is there already needs no quick look.
             || quick && d.asked.as_ref().is_some_and(|(p, _)| is_same_shape(p, &now));
         if !is_asked && !is_moving_island {
+            // A change begins a new rest.
+            let is_new = d.asked.as_ref().is_none_or(|(p, _)| !is_same_shape(p, &now));
+            let quick =
+                quick || is_new && now.retopo.is_by_hand() && self.workspace == Workspace::Retopo && !self.has_map;
+            if is_new {
+                d.asked_at = Instant::now();
+                self.post.ctx.request_repaint_after(rests);
+            }
             d.asked = Some((now.clone(), quick));
             self.shaper.ask(d.loaded.clone(), now.clone(), quick);
         }
@@ -851,6 +904,11 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        let is_wanted = self.workspace == Workspace::Retopo && self.doc.is_some();
+        self.pad.extend(crate::pad::take(input, is_wanted));
+    }
+
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         while let Ok(news) = self.news.try_recv() {
             self.hear(news);
@@ -900,9 +958,14 @@ impl eframe::App for App {
 
 /// Whether both give the same quads and the same flat map.
 fn is_same_shape(a: &Project, b: &Project) -> bool {
-    let is_same_mesh = if a.retopo.keep && b.retopo.keep {
+    let is_by_hand = a.retopo.is_by_hand();
+    let is_same_mesh = if is_by_hand != b.retopo.is_by_hand() || a.retopo.keep != b.retopo.keep {
+        false
+    } else if a.retopo.keep || is_by_hand {
         // What automatic quads would be like does not count while there are none.
-        a.retopo.mirror == b.retopo.mirror && a.retopo.now().eq(b.retopo.now())
+        let is_same_hand = !is_by_hand || a.retopo.hand == b.retopo.hand;
+        let has_steps = a.retopo.now().next().is_some();
+        is_same_hand && a.retopo.now().eq(b.retopo.now()) && (!has_steps || a.retopo.mirror == b.retopo.mirror)
     } else {
         a.retopo == b.retopo
     };

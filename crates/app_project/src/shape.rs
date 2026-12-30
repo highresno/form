@@ -2,6 +2,8 @@
 
 use crate::{Model, Project, Retopo};
 use app_mesh::{Bvh, NONE, QuadMesh, Source};
+use app_retopo::hand::HandMesh;
+use app_retopo::steps::apply_on_all_sides;
 use app_retopo::{Piece, Step};
 use app_uv::Unwrap;
 use glam::{Vec2, Vec3, Vec4};
@@ -126,61 +128,40 @@ impl Shape {
         forms: &[QuadMesh],
         ground: &Bvh,
     ) -> Self {
-        let mut free = if retopo.keep { as_it_is(own) } else { QuadMesh::default() };
+        let mirrors = mirrors(retopo, model);
+        let mut idle = Vec::new();
+        let mut do_steps = |hand: &mut HandMesh| {
+            for item in retopo.now().filter(|s| s.on && !s.step.is_before()) {
+                if !apply_on_all_sides(hand, &item.step, &mirrors, Some(ground)) {
+                    idle.push(item.id);
+                }
+            }
+        };
+        if let Some(hand) = retopo.hand.as_ref().filter(|_| retopo.by_hand) {
+            let mut beside = HandMesh::default();
+            forms.iter().for_each(|f| beside.mesh.append(f));
+            do_steps(&mut beside);
+            let mut mesh = hand.0.mesh.clone();
+            mesh.append(&beside.mesh);
+            return Self { mesh, idle };
+        }
+        let mut free = HandMesh::from(if retopo.keep { as_it_is(own) } else { QuadMesh::default() });
         for (i, part) in parts.iter().enumerate() {
             if let Some(part) = part
                 && !retopo.keep
                 && !retopo.locked.contains_key(&(i as u32))
             {
-                free.append(part);
+                free.mesh.append(part);
             }
         }
-        forms.iter().for_each(|f| free.append(f));
-        let mut idle = Vec::new();
-        let mirrors = mirrors(retopo, model);
-        for item in retopo.now().filter(|s| s.on && !s.step.is_before()) {
-            let mut all = vec![(*item.step).clone()];
-            for &(axis, at) in &mirrors {
-                let more: Vec<Step> = all.iter().map(|s| s.mirrored(axis, at)).collect();
-                all.extend(more);
-            }
-            let is_loop = matches!(*item.step, Step::AddLoop { .. } | Step::RemoveLoop { .. });
-            let mut any = false;
-            for (i, step) in all.iter().enumerate() {
-                if free.faces.is_empty() {
-                    break;
-                }
-                // A loop that goes around both sides is only added once.
-                if is_loop && i > 0 && any && goes_through(&free, step, &all[0]) {
-                    continue;
-                }
-                any |= step.apply(&mut free, ground);
-            }
-            if !any {
-                idle.push(item.id);
-            }
-        }
-        let mut mesh = free;
+        forms.iter().for_each(|f| free.mesh.append(f));
+        do_steps(&mut free);
+        let mut mesh = free.mesh;
         for part in retopo.locked.values().filter(|_| !retopo.keep) {
             mesh.append(part);
         }
         Self { mesh, idle }
     }
-}
-
-/// Whether the mirrored step would work on the loop the first one has made.
-fn goes_through(mesh: &QuadMesh, mirrored: &Step, first: &Step) -> bool {
-    let (Step::AddLoop { at, along, .. } | Step::RemoveLoop { at, along }) = mirrored else { return false };
-    let (Step::AddLoop { at: old, .. } | Step::RemoveLoop { at: old, .. }) = first else { return false };
-    if at.distance(*old) < 1e-4 {
-        return true;
-    }
-    let Step::AddLoop { .. } = mirrored else { return false };
-    let edges = mesh.edges();
-    let Some(e) = app_retopo::steps::nearest_edge(mesh, &edges, *at, *along) else { return false };
-    let [a, b] = edges.ends[e as usize].map(|i| mesh.points[i as usize]);
-    // The edge was just cut in two there: one of its ends lies at the place itself.
-    a.distance(*at).min(b.distance(*at)) < a.distance(b) * 0.05
 }
 
 /// The triangles of the model as faces, two that made a quad put back together.
@@ -218,8 +199,13 @@ fn sides_of(mesh: &QuadMesh, fronts: &[Option<Vec3>]) -> Vec<u8> {
 impl Surface {
     /// `source`: the mesh that is used when he keeps it. `fronts`: for parts that are text or shapes, which way their front looks.
     pub fn new(mesh: QuadMesh, project: &Project, source: Option<&Source>, fronts: &[Option<Vec3>]) -> Self {
-        let given = source.filter(|_| project.retopo.keep && !project.uv.anew && project.uv.marks.is_empty());
-        let unwrap = match given.and_then(|s| given_map(&mesh, s)) {
+        let (retopo, is_wanted) = (&project.retopo, !project.uv.anew && project.uv.marks.is_empty());
+        let given = source.filter(|_| is_wanted && retopo.is_from_file());
+        let places = match retopo.hand.as_ref().filter(|_| retopo.by_hand) {
+            Some(h) => Some(&h.0.uvs).filter(|u| is_wanted && u.len() == mesh.faces.len() && !u.is_empty()).cloned(),
+            None => given.and_then(|s| file_places(&mesh, s)),
+        };
+        let unwrap = match places.and_then(|p| given_map(&mesh, p)) {
             Some(mut u) => {
                 u.place(&mesh, &project.uv.places);
                 u
@@ -275,8 +261,8 @@ impl Surface {
     }
 }
 
-/// The map the file came with.
-fn given_map(mesh: &QuadMesh, source: &Source) -> Option<Unwrap> {
+/// Where the corners lie on the map the file came with, as long as its faces are as they were.
+pub fn file_places(mesh: &QuadMesh, source: &Source) -> Option<Vec<[Vec2; 4]>> {
     let uvs = source.uvs.as_ref()?;
     // A loop he has put in, or text beside the model, has no place in the map of the file.
     if mesh.faces != as_it_is(source).faces {
@@ -294,6 +280,11 @@ fn given_map(mesh: &QuadMesh, source: &Source) -> Option<Unwrap> {
             t += 2;
         }
     }
+    Some(at)
+}
+
+/// The map that is given, when it can be used.
+fn given_map(mesh: &QuadMesh, at: Vec<[Vec2; 4]>) -> Option<Unwrap> {
     let mut map = Unwrap::given(mesh, at);
     let was_moved = map.bring_inside(mesh);
     let is_inside = map.islands.iter().all(|i| i.low.min_element() > -0.01 && i.high.max_element() < 1.01);

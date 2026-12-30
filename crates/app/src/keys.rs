@@ -12,7 +12,16 @@ pub const LIST: &[(&str, &str)] = &[
     ("keys.zoom", "Wheel, Ctrl + middle"),
     ("keys.views", "1, 3, 7"),
     ("keys.ortho", "5"),
-    ("keys.focus", "F"),
+    ("keys.focus", "F, Num ."),
+    ("keys.kinds", "1, 2, 3"),
+    ("keys.views_retopo", "Num 1, 3, 7, 5"),
+    ("keys.grab", "G, R, S"),
+    ("keys.extrude", "E"),
+    ("keys.merge", "M"),
+    ("keys.fill_between", "F"),
+    ("keys.loop", "Alt + click"),
+    ("keys.choose_more", "Shift + click"),
+    ("tool.tweak", "Shift + W"),
     ("action.frame_all", "F F, or Home"),
     ("keys.wire", "Shift + Z"),
     ("keys.clean", "N"),
@@ -124,6 +133,7 @@ impl App {
                 self.tool[self.workspace as usize] = *tool;
             }
         }
+        self.mesh_keys(ui);
         self.view_keys(ui);
         self.mask_keys(ui);
         if hit(NONE, Key::Delete) || hit(NONE, Key::X) {
@@ -143,12 +153,9 @@ impl App {
     /// What the chosen layer or step has keys for.
     fn layer_keys(&mut self, ui: &Ui) {
         let hit = |m: Modifiers, k: Key| ui.input_mut(|i| i.consume_key(m, k));
-        if hit(NONE, Key::M) {
-            match (self.workspace, self.chosen.step, self.chosen.layer) {
-                (Workspace::Retopo, Some(id), _) => self.edit("done.step", |p| {
-                    p.retopo.steps.iter_mut().filter(|s| s.id == id).for_each(|s| s.on = !s.on);
-                }),
-                (Workspace::Paint, _, Some(id)) => {
+        if self.workspace != Workspace::Retopo && hit(NONE, Key::M) {
+            match (self.workspace, self.chosen.layer) {
+                (Workspace::Paint, Some(id)) => {
                     self.edit("done.layer", |p| p.layer_mut(id).into_iter().for_each(|l| l.on = !l.on));
                 }
                 _ => {}
@@ -201,33 +208,39 @@ impl App {
 
     fn view_keys(&mut self, ui: &Ui) {
         let hit = |m: Modifiers, k: Key| ui.input_mut(|i| i.consume_key(m, k));
+        // In Retopo the row over the letters is for points, edges and faces.
+        let pad = std::mem::take(&mut self.pad);
+        let is_retopo = self.workspace == Workspace::Retopo;
+        let number = |m: Modifiers, k: Key| {
+            if is_retopo { pad.iter().any(|(key, held)| *key == k && held.command == m.command) } else { hit(m, k) }
+        };
         let now = self.camera.end();
         for (key, around, up) in [(Key::Num1, 0.0, 0.0), (Key::Num3, 90.0, 0.0), (Key::Num7, 0.0, 90.0)] {
-            if hit(CTRL, key) {
+            if number(CTRL, key) {
                 self.camera.look_from(around + if up == 0.0 { 180.0 } else { 0.0 }, -up);
             }
-            if hit(NONE, key) {
+            if number(NONE, key) {
                 self.camera.look_from(around, up);
             }
         }
         for (key, around, up) in
             [(Key::Num4, -15.0, 0.0), (Key::Num6, 15.0, 0.0), (Key::Num8, 0.0, 15.0), (Key::Num2, 0.0, -15.0)]
         {
-            if hit(NONE, key) {
+            if number(NONE, key) {
                 let up = (now.up + up).clamp(-90.0, 90.0);
                 self.camera.go(crate::camera::Camera { around: now.around + around, up, ..now });
             }
         }
-        if hit(NONE, Key::Num9) {
+        if number(NONE, Key::Num9) {
             self.camera.go(crate::camera::Camera { around: now.around + 180.0, up: -now.up, ..now });
         }
-        if hit(NONE, Key::Num5) {
+        if number(NONE, Key::Num5) {
             self.camera.toggle_ortho();
         }
         if hit(NONE, Key::Home) {
             self.frame(true);
         }
-        if hit(NONE, Key::Period) || hit(NONE, Key::F) {
+        if number(NONE, Key::Period) || hit(NONE, Key::Period) || hit(NONE, Key::F) {
             let now = ui.input(|i| i.time);
             let again = now - self.last_focus < TWICE;
             self.last_focus = now;
@@ -262,6 +275,8 @@ impl App {
                     self.delete_form(id);
                 } else if let Some(id) = self.chosen.step.take() {
                     self.edit("done.delete", |p| p.retopo.steps.retain(|s| s.id != id));
+                } else if !self.picked.is_empty() {
+                    self.delete_picked();
                 }
             }
             Workspace::Paint => self.delete_in_paint(),

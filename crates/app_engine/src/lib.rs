@@ -14,7 +14,7 @@ pub use given::read_picture;
 pub use gpu::{Gpu, Tex};
 pub use library::{Entry, Library, Pictures};
 pub use stack::Seen;
-pub use view::{Aim, Around, Channel, Line, Look, Mode, Scene, View};
+pub use view::{Aim, Around, Channel, Fill, Line, Look, Mode, Scene, View};
 
 use app_mesh::Bvh;
 use app_project::{Bake, Model, Project, Spot, Stroke, Surface};
@@ -349,6 +349,8 @@ impl Engine {
         let mut corners = Vec::with_capacity(surface.corners.len());
         let (mut flat, mut real) = (0.0f64, 0.0f64);
         for (t, triangle) in surface.corners.as_chunks::<3>().0.iter().enumerate() {
+            let face = surface.mesh.faces.get(surface.from[t] as usize);
+            let count = face.map_or(3, |f| app_mesh::QuadMesh::corners(f).len() as u32);
             let island = surface.unwrap.island_of.get(surface.from[t] as usize).copied().unwrap_or(0) & 0xffff;
             flat += f64::from((triangle[1].uv - triangle[0].uv).perp_dot(triangle[2].uv - triangle[0].uv).abs());
             let [a, b, c] = [0, 1, 2].map(|k| fit.point(triangle[k].point));
@@ -360,6 +362,7 @@ impl Engine {
                 uv: Vec2::new(c.uv.x, 1.0 - c.uv.y).into(),
                 tangent: c.tangent.into(),
                 id: c.part & 0xffff | island << 16,
+                corners: count,
             }));
         }
         self.skin = Some(Skin {

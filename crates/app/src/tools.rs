@@ -48,7 +48,7 @@ impl Tool {
             Self::Select => "tool.select",
             Self::Guide => "tool.guide",
             Self::Density => "tool.density",
-            Self::Move => "tool.move",
+            Self::Move => "tool.tweak",
             Self::Relax => "tool.relax",
             Self::AddLoop => "tool.add_loop",
             Self::RemoveLoop => "tool.remove_loop",
@@ -84,7 +84,8 @@ impl Tool {
             Self::Select => "V",
             Self::Guide => "D",
             Self::Density => "T",
-            Self::Move | Self::Island => "G",
+            Self::Move => "Shift+W",
+            Self::Island => "G",
             Self::Relax | Self::Pick => "W",
             Self::AddLoop => "Ctrl+R",
             Self::RemoveLoop => "Shift+R",
@@ -103,7 +104,7 @@ impl Tool {
                 (Tool::Select, NONE, Key::V),
                 (Tool::Guide, NONE, Key::D),
                 (Tool::Density, NONE, Key::T),
-                (Tool::Move, NONE, Key::G),
+                (Tool::Move, Modifiers::SHIFT, Key::W),
                 (Tool::Relax, NONE, Key::W),
             ],
             Workspace::Uv => &[(Tool::Seam, NONE, Key::E), (Tool::Island, NONE, Key::G)],
@@ -150,6 +151,16 @@ pub enum Hold {
     Decal(crate::decals::Held),
     /// The line around what he chooses, on the screen.
     Lasso(Vec<Pos2>),
+    /// Points of the mesh he works on by hand.
+    Mesh(Box<crate::mesh::Held>),
+    /// A rectangle around what he chooses of the mesh. `add`: to what is chosen already.
+    Box {
+        from: Pos2,
+        to: Pos2,
+        add: bool,
+        /// What a click takes, without a rectangle.
+        click: Option<app_retopo::hand::Element>,
+    },
     /// The size of the brush, or how hard it is, by dragging with the right button.
     Size {
         part: Part,
@@ -175,6 +186,8 @@ pub struct Hover {
     pub lines: Vec<Line>,
     pub edge: Option<Edge>,
     pub point: Option<Vec3>,
+    /// What of the mesh a press would choose.
+    pub element: Option<app_retopo::hand::Element>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -292,8 +305,7 @@ impl App {
         let d = self.doc.as_ref()?;
         let is_on_model = d.shaped.is_none()
             || self.workspace == Workspace::Retopo
-                && (matches!(self.now_tool(), Tool::Guide | Tool::Density | Tool::Select)
-                    || self.show == crate::app::Show::Source);
+                && (matches!(self.now_tool(), Tool::Guide | Tool::Density) || self.show == crate::app::Show::Source);
         let ray = eye.ray(at);
         if is_on_model {
             let s = &d.loaded.model.source;
@@ -315,6 +327,10 @@ impl App {
         let old = self.hover.edge;
         self.hover.at = place.map(|p| (p.0, p.1));
         self.hover.point = None;
+        self.hover.element = match (tool, eye) {
+            (Tool::Select, Some(eye)) if self.workspace == Workspace::Retopo => self.element_at(eye, at),
+            _ => None,
+        };
         let Some(shaped) = self.doc.as_ref().and_then(|d| d.shaped.as_ref()) else { return };
         match (tool, place) {
             (Tool::AddLoop | Tool::RemoveLoop | Tool::Seam, Some((p, _, t))) => {
@@ -367,7 +383,7 @@ impl App {
         self.point_at(ui, eye, at, flat);
         let place = self.hover.at.map(|p| p.0);
         match self.now_tool() {
-            Tool::Select if self.workspace == Workspace::Retopo => self.select(eye, at),
+            Tool::Select if self.workspace == Workspace::Retopo => self.select(ui, eye, at),
             Tool::Select => {}
             Tool::Guide | Tool::Density | Tool::Relax => {
                 if let Some(p) = place {
@@ -394,7 +410,7 @@ impl App {
         }
     }
 
-    fn select(&mut self, eye: Option<&Eye>, at: Pos2) {
+    fn select(&mut self, ui: &Ui, eye: Option<&Eye>, at: Pos2) {
         let (Some(eye), Some(d)) = (eye, &self.doc) else { return };
         let far_from = |line: &[Vec3]| {
             let points: Vec<Pos2> = line.iter().filter_map(|p| eye.point(*p)).collect();
@@ -410,18 +426,29 @@ impl App {
         });
         if let Some(step) = step {
             let id = step.id;
+            self.picked.clear();
             self.choose_shape(Some(id), None, None);
             return;
         }
-        let part = self.under(eye, at).map(|p| d.loaded.model.source.part_of(p.2) as u32);
-        let form = part.and_then(|p| d.loaded.form_of(p));
-        self.choose_shape(None, part.filter(|_| form.is_none()), form);
+        // Text and shapes have quads of their own, and are chosen whole.
+        let form = d.shaped.as_ref().and_then(|s| {
+            let face = s.face(s.hit(eye.ray(at))?.2);
+            d.loaded.form_of(*s.surface.mesh.part.get(face as usize)?)
+        });
+        if form.is_some() {
+            self.picked.clear();
+            self.choose_shape(None, None, form);
+            return;
+        }
+        if !self.press_element(ui, eye, at) {
+            self.hold = Hold::Box { from: at, to: at, add: ui.input(|i| i.modifiers.shift), click: None };
+        }
     }
 
     /// Guides and density tell where automatic quads go. A mesh that is used as it is has no use for them.
     pub fn can_use(&self, tool: Tool) -> bool {
         let is_for_automatic = matches!(tool, Tool::Guide | Tool::Density);
-        !is_for_automatic || self.doc.as_ref().is_none_or(|d| !d.store.get().retopo.keep)
+        !is_for_automatic || self.doc.as_ref().is_none_or(|d| d.store.get().retopo.is_automatic())
     }
 
     fn press_loop(&mut self) {
@@ -431,8 +458,21 @@ impl App {
         let [a, b] = shaped.ends(edge);
         let (at, along) = ((a + b) / 2.0, (b - a).normalize_or_zero());
         let step = if is_add { Step::AddLoop { at, along, place } } else { Step::RemoveLoop { at, along } };
-        self.add_step(if is_add { "done.add_loop" } else { "done.remove_loop" }, step);
+        self.do_step(if is_add { "done.add_loop" } else { "done.remove_loop" }, step, at);
         self.hover = Hover::default();
+    }
+
+    /// On the mesh itself, or, for text and shapes, as a step on top of their quads.
+    fn do_step(&mut self, name: &'static str, step: Step, at: Vec3) {
+        if self.is_on_form(at) { self.add_step(name, step) } else { self.step_on_mesh(name, &step, false) }
+    }
+
+    fn is_on_form(&self, at: Vec3) -> bool {
+        self.doc.as_ref().is_some_and(|d| {
+            let Some(s) = d.shaped.as_ref().filter(|_| !d.loaded.forms.is_empty()) else { return false };
+            let face = s.surface.tree.nearest(at).map_or(0, |n| s.face(n.triangle));
+            s.surface.mesh.part.get(face as usize).is_some_and(|p| *p as usize >= d.loaded.part_count)
+        })
     }
 
     pub fn add_step(&mut self, name: &'static str, step: Step) {
@@ -477,7 +517,7 @@ impl App {
                 let by = eye.map_or(Vec3::ZERO, |eye| self.new_place(eye, to) - at);
                 self.hold = Hold::Point { at, by };
                 let step = Step::Move { at, by, radius: self.settings.move_reach * size };
-                self.drag_step(step);
+                self.drag_step(step, at);
             }
             Hold::Island(held) => {
                 self.hold = Hold::Island(self.pull_island(held, to, ui.input(|i| i.modifiers.command)));
@@ -493,6 +533,13 @@ impl App {
                 }
                 self.hold = Hold::Lasso(line);
             }
+            Hold::Mesh(held) => {
+                self.hold = Hold::Mesh(held);
+                if let Some(eye) = eye {
+                    self.pull_mesh(eye, to, ui.input(|i| i.modifiers.command));
+                }
+            }
+            Hold::Box { from, add, click, .. } => self.hold = Hold::Box { from, to, add, click },
             Hold::Decal(held) => {
                 if let Some(eye) = eye {
                     self.pull_decal(eye, &held, to, ui.input(|i| i.modifiers.command));
@@ -519,7 +566,11 @@ impl App {
     }
 
     /// Shows a step while it is being made.
-    fn drag_step(&mut self, step: Step) {
+    fn drag_step(&mut self, step: Step, at: Vec3) {
+        if !self.is_on_form(at) {
+            self.step_on_mesh("done.step", &step, true);
+            return;
+        }
         let Some(d) = &mut self.doc else { return };
         let before = d.store.before_drag().unwrap_or(d.store.get());
         let (count, next) = (before.retopo.steps.len(), before.next_id);
@@ -532,8 +583,9 @@ impl App {
 
     fn relax_live(&mut self) {
         if let (Hold::Line(line), Tool::Relax) = (&self.hold, self.now_tool()) {
+            let Some(&at) = line.first() else { return };
             let step = Step::Relax { path: line.clone(), radius: self.reach(), amount: self.settings.smooth };
-            self.drag_step(step);
+            self.drag_step(step, at);
         }
     }
 
@@ -555,6 +607,15 @@ impl App {
             Hold::Point { by, .. } if by != Vec3::ZERO => self.end_step("done.move"),
             Hold::Island(held) => self.release_island(&held),
             Hold::Decal(_) => self.release_decal(),
+            Hold::Mesh(held) => {
+                self.hold = Hold::Mesh(held);
+                self.release_mesh();
+            }
+            Hold::Box { from, to, add, click } => {
+                if let Some(eye) = self.space_eye {
+                    self.end_box(&eye, from, to, add, click);
+                }
+            }
             Hold::Lasso(line) => {
                 let held = self.post.ctx.input(|i| i.modifiers);
                 self.end_lasso(held, &line);
@@ -576,9 +637,13 @@ impl App {
     }
 
     fn end_step(&mut self, name: &'static str) {
+        self.live = None;
         if let Some(d) = &mut self.doc {
+            let count = |p: &app_project::Project| p.retopo.steps.len();
+            let before = d.store.before_drag().map_or(0, |p| count(p));
             d.store.end_drag(name);
-            let last = d.store.get().retopo.steps.last().map(|s| s.id);
+            let steps = &d.store.get().retopo.steps;
+            let last = steps.last().filter(|_| steps.len() > before).map(|s| s.id);
             self.choose_shape(last, None, None);
         }
     }
@@ -587,6 +652,7 @@ impl App {
         if let Hold::Size { part, start, .. } = self.hold {
             self.set_part(part, start);
         }
+        self.drop_mesh();
         self.hold = Hold::None;
         if let Some(d) = &mut self.doc {
             d.store.cancel_drag();

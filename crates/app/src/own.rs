@@ -88,6 +88,7 @@ impl App {
             lines_key: 1,
             lines: &[],
             more: &[],
+            fills: &[],
         };
         let mut view = View::default();
         self.engine.draw(&mut view, &scene);

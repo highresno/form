@@ -29,6 +29,21 @@ fn in_line(ui: &mut Ui, icon: &str, code: &str) -> bool {
     r.inner.clicked()
 }
 
+fn head_of(project: &Project) -> &'static str {
+    match (project.retopo.is_by_hand(), project.retopo.keep) {
+        (true, _) => "retopo.hand",
+        (_, true) => "retopo.own",
+        _ => "retopo.automatic",
+    }
+}
+
+/// The mesh that is used.
+enum Which {
+    Automatic,
+    File,
+    Hand,
+}
+
 impl App {
     pub fn retopo_list(&mut self, ui: &mut Ui, project: &Project) {
         scroll(ui, "retopo list", |ui| {
@@ -62,13 +77,13 @@ impl App {
             return;
         }
         let is_on = self.chosen.step.is_none() && self.chosen.part.is_none() && self.chosen.form.is_none();
-        let head = if project.retopo.keep { "retopo.own" } else { "retopo.automatic" };
+        let head = head_of(project);
         let row = Row { icon: Some("grid"), words: label(head), on: is_on, tall: 40.0, ..Row::default() };
         let r = list_row(ui, "automatic", &row);
         if r.clicked() {
             self.choose_shape(None, None, None);
         }
-        if project.retopo.keep {
+        if !project.retopo.is_automatic() {
             return;
         }
         let words = project.retopo.settings.quads.to_string();
@@ -161,7 +176,7 @@ impl App {
             let [lock] = ends(r.rect);
             let (icon, tip) = if is_locked { ("lock", "action.unlock") } else { ("unlock", "action.lock") };
             if (is_locked || r.contains_pointer())
-                && icon_button_at(ui, lock, icon, label(tip), is_locked, !project.retopo.keep).clicked()
+                && icon_button_at(ui, lock, icon, label(tip), is_locked, project.retopo.is_automatic()).clicked()
             {
                 self.lock(id, !is_locked);
             }
@@ -193,15 +208,16 @@ impl App {
             self.numbers(ui);
             return;
         }
-        if project.retopo.keep {
-            heading(ui, label("retopo.own"));
+        if !project.retopo.is_automatic() {
+            heading(ui, label(head_of(project)));
             self.numbers(ui);
             ui.add_space(10.0);
             heading(ui, label("retopo.automatic"));
             self.quad_count(ui, project);
             if in_line(ui, "grid", "action.make_quads") {
-                self.use_own(false);
+                self.use_mesh(Which::Automatic);
             }
+            self.other_meshes(ui, project);
             return;
         }
         heading(ui, label("retopo.automatic"));
@@ -217,8 +233,17 @@ impl App {
         let did = value(ui, label("retopo.detail"), &mut detail, Spec::part(start.detail));
         self.apply(did, "retopo.detail", |p| p.retopo.settings.detail = detail);
         self.numbers(ui);
-        if in_line(ui, "cube", "action.use_own") {
-            self.use_own(true);
+        self.other_meshes(ui, project);
+    }
+
+    /// The meshes he can go back to.
+    fn other_meshes(&mut self, ui: &mut Ui, project: &Project) {
+        let retopo = &project.retopo;
+        if retopo.hand.is_some() && !retopo.by_hand && in_line(ui, "grid", "action.use_hand") {
+            self.use_mesh(Which::Hand);
+        }
+        if !retopo.is_from_file() && in_line(ui, "cube", "action.use_own") {
+            self.use_mesh(Which::File);
         }
     }
 
@@ -230,8 +255,17 @@ impl App {
     }
 
     /// The mesh the model came with, or new quads over it. What he has done to one of them is there when he comes back.
-    fn use_own(&mut self, on: bool) {
-        self.edit(if on { "action.use_own" } else { "action.make_quads" }, |p| p.retopo.keep = on);
+    fn use_mesh(&mut self, which: Which) {
+        let (name, keep, by_hand) = match which {
+            Which::Automatic => ("action.make_quads", Some(false), false),
+            Which::File => ("action.use_own", Some(true), false),
+            Which::Hand => ("action.use_hand", None, true),
+        };
+        self.edit(name, |p| {
+            p.retopo.keep = keep.unwrap_or(p.retopo.keep);
+            p.retopo.by_hand = by_hand;
+        });
+        self.picked.clear();
         self.choose_shape(None, None, None);
     }
 
@@ -265,13 +299,13 @@ impl App {
         let is_locked = project.retopo.locked.contains_key(&part);
         let [lock, frame] = ends(head);
         let (icon, tip) = if is_locked { ("lock", "action.unlock") } else { ("unlock", "action.lock") };
-        if icon_button_at(ui, lock, icon, label(tip), is_locked, !project.retopo.keep).clicked() {
+        if icon_button_at(ui, lock, icon, label(tip), is_locked, project.retopo.is_automatic()).clicked() {
             self.lock(part, !is_locked);
         }
         if icon_button_at(ui, frame, "frame", label("action.frame"), false, true).clicked() {
             self.frame(false);
         }
-        if !is_locked && !project.retopo.keep {
+        if !is_locked && project.retopo.is_automatic() {
             let mut finer = project.retopo.finer.get(&part).copied().unwrap_or(1.0);
             let did = value(ui, label("retopo.finer"), &mut finer, FINER.reset(1.0));
             self.apply(did, "retopo.finer", |p| {

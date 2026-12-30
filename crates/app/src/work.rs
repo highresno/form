@@ -358,21 +358,28 @@ struct Wish {
     quick: bool,
 }
 
-/// Lays quads on its own thread. Only the newest wish counts.
+type Slot = Arc<(Mutex<Option<Wish>>, Condvar)>;
+
+/// Lays quads on its own thread. Only the newest wish counts. What he changes by hand has another thread, so that it
+/// never waits for a flat map to be ready.
 pub struct Shaper {
-    wish: Arc<(Mutex<Option<Wish>>, Condvar)>,
+    wish: Slot,
+    by_hand: Slot,
 }
 
 impl Shaper {
     pub fn new(post: Post) -> Self {
-        let wish = Arc::new((Mutex::new(None), Condvar::new()));
-        let own = wish.clone();
-        std::thread::spawn(move || work(&own, &post));
-        Self { wish }
+        let begin = |post: Post| {
+            let wish: Slot = Arc::new((Mutex::new(None), Condvar::new()));
+            let own = wish.clone();
+            std::thread::spawn(move || work(&own, &post));
+            wish
+        };
+        Self { wish: begin(post.clone()), by_hand: begin(post) }
     }
 
     pub fn ask(&self, loaded: Arc<Loaded>, project: Arc<Project>, quick: bool) {
-        let (slot, bell) = &*self.wish;
+        let (slot, bell) = if quick && project.retopo.is_by_hand() { &*self.by_hand } else { &*self.wish };
         if let Ok(mut slot) = slot.lock() {
             *slot = Some(Wish { loaded, project, quick });
         }
@@ -438,7 +445,7 @@ fn shape(memory: &mut Memory, wish: Wish, post: &Post, is_old: &(dyn Fn() -> boo
     memory.loaded = Some(loaded.clone());
     let mut parts: Vec<Option<Arc<QuadMesh>>> = vec![None; loaded.pieces.len()];
     let mut failed = Vec::new();
-    if !project.retopo.keep {
+    if project.retopo.is_automatic() {
         let all = Laying::all(&project.retopo, loaded.main(), &loaded.pieces);
         let known = |l: &Laying| memory.parts[l.part as usize].iter().any(|(k, _)| k == l);
         let mut todo: Vec<&Laying> = all.iter().filter(|l| !known(l)).collect();
@@ -488,7 +495,8 @@ fn shape(memory: &mut Memory, wish: Wish, post: &Post, is_old: &(dyn Fn() -> boo
     failed.extend(laid.iter().enumerate().filter(|(_, m)| m.is_none()).map(|(i, _)| first + i as u32));
     let forms: Vec<QuadMesh> = laid.into_iter().flatten().collect();
     let shape = Shape::put_together(&project.retopo, loaded.main(), &loaded.low, &parts, &forms, &loaded.tree);
-    let is_first = project.retopo.keep && !std::mem::replace(&mut memory.is_own_seen, project.retopo.keep);
+    let is_whole = !project.retopo.is_automatic();
+    let is_first = is_whole && !std::mem::replace(&mut memory.is_own_seen, is_whole);
     if is_first && !quick && shape.mesh.faces.len() > MANY {
         let surface = Surface::quick(shape.mesh.clone(), &project);
         let (idle, failed) = (shape.idle.clone(), failed.clone());

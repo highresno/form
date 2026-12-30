@@ -5,6 +5,7 @@ mod area;
 mod decal;
 mod file;
 mod form;
+mod hand;
 mod layers;
 mod order;
 mod others;
@@ -18,13 +19,14 @@ pub use area::{Area, How, Piece, Sides};
 pub use decal::Decal;
 pub use file::{FileError, open, save};
 pub use form::{Form, FormMemory, FormPart, Outline, What, with_forms};
+pub use hand::Hand;
 pub use layers::*;
 pub use order::Where;
 pub use others::{Given, MapKind, Other, Others, Picture, Pixels, in_parts_of, lie_together};
 pub use own::OwnRecipe;
 pub use presets::{Preset, Shelf, shelf};
 pub use recipe::read_recipe;
-pub use shape::{Laying, Shape, Surface, lay_part, mirrors};
+pub use shape::{Laying, Shape, Surface, file_places, lay_part, mirrors};
 pub use store::Store;
 
 use app_mesh::{QuadMesh, Source};
@@ -42,6 +44,14 @@ pub struct StepItem {
     /// Made on the mesh the model came with, not on automatic quads. It works on that one only.
     #[serde(default)]
     pub on_own: bool,
+    /// Made on text or a shape that stands beside a mesh he works on by hand.
+    #[serde(default, skip_serializing_if = "is_no")]
+    pub on_hand: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_no(b: &bool) -> bool {
+    !*b
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -56,12 +66,36 @@ pub struct Retopo {
     pub locked: BTreeMap<u32, Arc<QuadMesh>>,
     /// The model as it came is used as it is.
     pub keep: bool,
+    /// The mesh he has worked on by hand. It stays when he goes back to one of the others.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hand: Option<Hand>,
+    /// That one is used.
+    #[serde(skip_serializing_if = "is_no")]
+    pub by_hand: bool,
+    /// Points he moves stay on the model. None: as it fits what he works on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snap: Option<bool>,
 }
 
 impl Retopo {
     /// The steps made on the mesh that is there now. The others wait until he goes back to theirs.
     pub fn now(&self) -> impl DoubleEndedIterator<Item = &StepItem> {
-        self.steps.iter().filter(|s| s.on_own == self.keep)
+        let is_hand = self.is_by_hand();
+        self.steps.iter().filter(move |s| if is_hand { s.on_hand } else { !s.on_hand && s.on_own == self.keep })
+    }
+
+    pub fn is_by_hand(&self) -> bool {
+        self.by_hand && self.hand.is_some()
+    }
+
+    /// Quads are laid over the model by the program.
+    pub fn is_automatic(&self) -> bool {
+        !self.keep && !self.is_by_hand()
+    }
+
+    /// The mesh from the file is used just as it is.
+    pub fn is_from_file(&self) -> bool {
+        self.keep && !self.is_by_hand()
     }
 }
 
@@ -74,6 +108,9 @@ impl Default for Retopo {
             finer: BTreeMap::new(),
             locked: BTreeMap::new(),
             keep: false,
+            hand: None,
+            by_hand: false,
+            snap: None,
         }
     }
 }
@@ -201,7 +238,8 @@ impl Project {
 
     pub fn add_step(&mut self, step: Step) -> u64 {
         let id = self.new_id();
-        self.retopo.steps.push(StepItem { id, on: true, step: Arc::new(step), on_own: self.retopo.keep });
+        let (on_own, on_hand) = (self.retopo.keep, self.retopo.is_by_hand());
+        self.retopo.steps.push(StepItem { id, on: true, step: Arc::new(step), on_own, on_hand });
         id
     }
 }

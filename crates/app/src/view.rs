@@ -2,12 +2,14 @@
 
 use crate::app::{App, Show, Workspace, inside};
 use crate::camera::Eye;
+use crate::mesh::MeshLook;
 use crate::tools::{Hold, Hover, Part, Tool, line, path};
 use app_docking::Panel;
 use app_engine::{Channel, Line, Look, Mode, Scene};
 use app_labels::label;
 use app_mesh::NONE;
 use app_project::mirrors;
+use app_retopo::hand::Kind;
 use app_retopo::steps::Step;
 use app_ui_kit::tokens::{self, Type};
 use app_ui_kit::{
@@ -57,13 +59,14 @@ fn shown(color: Color32, part: f32) -> Color32 {
 }
 
 /// With more edges than this the lines would cover the whole model.
-const MOST_LINES: usize = 120_000;
+pub const MOST_LINES: usize = 120_000;
 
 impl App {
     pub fn canvas_panel(&mut self, ui: &mut Ui) {
         let body = ui.max_rect();
         self.sizing(ui);
         self.carry_decal(ui);
+        self.carry_mesh(ui);
         self.space(&mut inside(ui, body.expand(1.0), "space"));
         self.tool_column(ui, body);
     }
@@ -175,6 +178,7 @@ impl App {
                     _ => Hold::Turn(b),
                 };
                 self.hold_flat = eye.is_none();
+                self.turned_from = (b == PointerButton::Primary && eye.is_some()).then_some(at);
             } else if pressed(PointerButton::Primary) {
                 self.hold_flat = eye.is_none();
                 let flat = self.flat_now.filter(|_| eye.is_none()).map(|f| f.uv(at));
@@ -198,6 +202,7 @@ impl App {
                 Hold::Size { .. } => return,
                 Hold::Decal(crate::decals::Held { by_key: true, .. }) => return,
                 Hold::Island(crate::islands::Held { by_key: true, .. }) => return,
+                Hold::Mesh(ref h) if h.by_key => return,
                 _ if ui.input(|i| i.key_pressed(Key::Escape) || i.pointer.button_pressed(PointerButton::Secondary)) => {
                     self.cancel();
                     return;
@@ -210,7 +215,15 @@ impl App {
             }
             if !ui.input(|i| i.pointer.button_down(held)) {
                 match self.hold {
-                    Hold::Turn(_) | Hold::Pan(_) | Hold::Zoom(_) => self.hold = Hold::None,
+                    Hold::Turn(_) | Hold::Pan(_) | Hold::Zoom(_) => {
+                        self.hold = Hold::None;
+                        // Alt and a click, without turning.
+                        if let (Some(from), Some(eye)) = (self.turned_from.take(), eye)
+                            && from.distance(at) < 4.0
+                        {
+                            self.pick_loop(eye, at, mods.shift);
+                        }
+                    }
                     _ => self.release(),
                 }
             }
@@ -269,16 +282,24 @@ impl App {
         (self.camera.now.tall() > model.size).then_some(model.middle)
     }
 
+    /// On what the tool works on, else on the model under it.
+    fn on_anything(&self, eye: &Eye, at: Pos2) -> Option<Vec3> {
+        let d = self.doc.as_ref()?;
+        let source = &d.loaded.model.source;
+        let below = || crate::tools::hit(&d.loaded.tree, |t| source.corners(t as usize), eye.ray(at));
+        self.under(eye, at).or_else(below).map(|p| p.0)
+    }
+
     /// Far away he turns the whole model around; close to it he turns around the place he points at.
     fn take_grip(&mut self, eye: &Eye, at: Pos2, turns: bool) {
-        let under = self.under(eye, at).map(|p| p.0);
+        let under = self.on_anything(eye, at);
         let middle = self.middle_in_view().filter(|_| turns);
         self.camera.grip(middle.or(under));
     }
 
     /// Towards what is under the pointer; beside the model, towards the place there that is as far away as before.
     pub fn zoom_to(&mut self, eye: &Eye, at: Pos2, by: f32) {
-        let under = self.under(eye, at).map(|p| p.0).unwrap_or_else(|| {
+        let under = self.on_anything(eye, at).unwrap_or_else(|| {
             let (from, along) = eye.ray(at);
             let back = eye.camera.back();
             from + along * ((eye.camera.target - from).dot(back) / along.dot(back))
@@ -292,10 +313,26 @@ impl App {
         let is_shaped = self.doc.as_ref().is_some_and(|d| d.shaped.is_some());
         match self.workspace {
             Workspace::Retopo => {
-                look.mode = if self.show_parts { Mode::Parts } else { Mode::Clay };
-                look.source = self.show != Show::Quads || !is_shaped;
+                let (quads, triangles, solid) = (tokens::MESH_QUADS, tokens::MESH_TRIANGLES, tokens::ACCENT);
+                let color = |c: Color32, cover: f32| {
+                    let [r, g, b, _] = c.to_normalized_gamma_f32();
+                    [r, g, b, cover]
+                };
+                look.source = self.show == Show::Source || !is_shaped;
+                look.under = !look.source && self.has_under();
+                (look.mode, look.quads, look.triangles) = match self.settings.mesh_look {
+                    _ if look.source => (Mode::Clay, look.quads, look.triangles),
+                    MeshLook::Topology => (Mode::Quads, color(quads, 1.0), color(triangles, 1.0)),
+                    MeshLook::Glass => {
+                        let glass = color(solid, tokens::MESH_GLASS);
+                        (Mode::Quads, glass, glass)
+                    }
+                    MeshLook::Wire => (Mode::Quads, [0.0; 4], [0.0; 4]),
+                    MeshLook::Solid => (Mode::Clay, look.quads, look.triangles),
+                    MeshLook::Parts => (Mode::Parts, look.quads, look.triangles),
+                };
                 look.part = self.chosen.part;
-                look.lift = if self.show == Show::Both { 0.012 } else { 0.0025 };
+                look.lift = if look.under { 0.02 } else { 0.0025 };
             }
             Workspace::Uv => {
                 look.mode = Mode::Islands;
@@ -328,7 +365,9 @@ impl App {
         let is_quads = self.workspace == Workspace::Retopo && self.show != Show::Source;
         let has_wire = is_quads || self.workspace == Workspace::Uv || self.wire;
         let locked: u64 = d.store.get().retopo.locked.keys().fold(7, |h, k| h * 31 + u64::from(*k));
-        let state = (d.surface_number, self.workspace as u64 * 4 + u64::from(has_wire), locked);
+        let points = self.picked.kind == Kind::Point && self.now_tool() == Tool::Select;
+        let kind = if is_quads { self.settings.mesh_look as u64 * 2 + u64::from(points) } else { 0 };
+        let state = (d.surface_number, self.workspace as u64 * 4 + u64::from(has_wire), locked * 16 + kind);
         let lines = &mut self.lines[0];
         if lines.made_for == Some(state) {
             return;
@@ -337,6 +376,12 @@ impl App {
         (lines.made_for, lines.key) = (Some(state), self.line_keys);
         lines.all.clear();
         ground(&d.loaded.model, &mut lines.all);
+        if is_quads {
+            let mut own = Vec::new();
+            self.mesh_lines(&mut own);
+            self.lines[0].all.extend(own);
+            return;
+        }
         let Some(shaped) = d.shaped.as_ref().filter(|_| has_wire) else { return };
         let mesh = &shaped.surface.mesh;
         let locked: Vec<u32> = d.store.get().retopo.locked.keys().copied().collect();
@@ -392,6 +437,8 @@ impl App {
         self.space_lines();
         let mut more = self.hover.lines.clone();
         self.step_lines(&mut more);
+        let mut fills = Vec::new();
+        self.mesh_marks(&mut more, &mut fills);
         if let Hold::Line(points) = &self.hold {
             let color = if self.now_tool() == Tool::Guide { tokens::ACCENT } else { shown(tokens::ACCENT, 0.6) };
             path(points, 3.0, color, &mut more);
@@ -413,6 +460,7 @@ impl App {
             lines_key: self.lines[0].key,
             lines: &self.lines[0].all,
             more: &more,
+            fills: &fills,
         };
         let number = self.doc.as_ref().map_or(0, |d| d.surface_number);
         let state = [number, self.engine.made(), u64::from(self.engine.has_maps()), self.bakes];
@@ -491,6 +539,11 @@ impl App {
         }
         if let Hold::Point { at, by } = self.hold {
             dot(painter, eye.point(at + by), tokens::ACCENT);
+        }
+        if let Hold::Box { from, to, .. } = self.hold {
+            let rect = Rect::from_two_pos(from, to);
+            painter.rect_filled(rect, 0.0, shown(tokens::ACCENT, 0.08));
+            painter.rect_stroke(rect, 0.0, Stroke::new(1.0, tokens::ACCENT), egui::StrokeKind::Middle);
         }
         if let Hold::Lasso(line) = &self.hold {
             painter.add(Shape::closed_line(line.clone(), Stroke::new(3.0, tokens::HALO)));
@@ -619,6 +672,7 @@ impl App {
             lines_key: self.lines[1].key,
             lines: &self.lines[1].all,
             more: &more,
+            fills: &[],
         };
         let number = self.doc.as_ref().map_or(0, |d| d.surface_number);
         let state = [number, self.engine.made(), u64::from(self.engine.has_maps()), self.bakes];
@@ -739,17 +793,19 @@ impl App {
     }
 
     fn retopo_bar(&mut self, ui: &mut Ui) {
-        let all = [
-            (Show::Source, label("show.source")),
-            (Show::Both, label("show.both")),
-            (Show::Quads, label("show.quads")),
-        ];
+        let all = [(Show::Source, label("show.source")), (Show::Quads, label("show.quads"))];
         if let Some(show) = segmented(ui, &all, self.show) {
             self.show = show;
         }
-        let all = [(false, label("show.clay")), (true, label("show.parts"))];
-        if let Some(parts) = segmented(ui, &all, self.show_parts) {
-            self.show_parts = parts;
+        let looks = MeshLook::ALL.map(|l| Pick { value: l, icon: None, words: label(l.code()).to_owned() });
+        if let Some(look) = dropdown(ui, None, "mesh look", &looks, &self.settings.mesh_look) {
+            self.settings.mesh_look = look;
+        }
+        if self.doc.is_some() {
+            let on = self.snaps();
+            if icon_button(ui, "magnet", label("retopo.snap"), on, true).clicked() {
+                self.edit("retopo.snap", |p| p.retopo.snap = Some(!on));
+            }
         }
         ui.add_space(8.0);
         let tool = self.now_tool();
@@ -766,6 +822,16 @@ impl App {
             Tool::Move => {
                 let spec = Spec::new(0.0, 0.5, 0.0).percent().curved();
                 value_small(ui, label("step.radius"), &mut self.settings.move_reach, spec);
+            }
+            Tool::Select => {
+                let all = [
+                    (Kind::Point, label("mesh.point")),
+                    (Kind::Edge, label("mesh.edge")),
+                    (Kind::Face, label("mesh.face")),
+                ];
+                if let Some(kind) = segmented(ui, &all, self.picked.kind) {
+                    self.pick_kind(kind);
+                }
             }
             _ => {}
         }

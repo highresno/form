@@ -4,6 +4,8 @@ use crate::Project;
 use std::sync::Arc;
 
 const MOST: usize = 300;
+/// Meshes worked on by hand are kept whole for every step. More than this is not remembered.
+const MOST_BYTES: usize = 1_500_000_000;
 
 struct Past {
     name: &'static str,
@@ -57,8 +59,23 @@ impl Store {
         if self.back.len() > MOST {
             self.back.remove(0);
         }
+        while self.back.len() > 1 && self.hand_bytes() > MOST_BYTES {
+            self.back.remove(0);
+        }
         self.forward.clear();
         self.changes += 1;
+    }
+
+    fn hand_bytes(&self) -> usize {
+        let mut last = None;
+        let mut sum = 0;
+        for hand in self.back.iter().filter_map(|p| p.project.retopo.hand.as_ref()) {
+            if last != Some(hand) {
+                sum += hand.bytes();
+            }
+            last = Some(hand);
+        }
+        sum
     }
 
     /// Changes while he drags. It becomes one step when he lets go.

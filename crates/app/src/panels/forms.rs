@@ -114,6 +114,9 @@ impl App {
 
     /// A step, a part, or a text or shape: one of them, or none.
     pub fn choose_shape(&mut self, step: Option<u64>, part: Option<u32>, form: Option<u64>) {
+        if step.is_some() || part.is_some() || form.is_some() {
+            self.picked.clear();
+        }
         (self.chosen.step, self.chosen.part, self.chosen.form) = (step, part, form);
     }
 
