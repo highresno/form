@@ -28,6 +28,8 @@ pub struct Settings {
     /// How the quads look over the model.
     pub mesh_look: crate::mesh::MeshLook,
     pub smooth: f32,
+    /// What the next shape is like.
+    pub shape: crate::shape::ShapeLook,
     pub whole_seam: bool,
     /// What a press with the selection takes, and how sharp an edge it stops at, in degrees.
     pub pick_by: crate::pick::PickBy,
@@ -59,6 +61,7 @@ impl Default for Settings {
             finer: 1.6,
             mesh_look: Default::default(),
             smooth: 0.6,
+            shape: Default::default(),
             whole_seam: true,
             pick_by: Default::default(),
             pick_sharp: 30.0,

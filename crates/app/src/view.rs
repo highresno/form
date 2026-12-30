@@ -451,6 +451,9 @@ impl App {
         self.step_lines(&mut more);
         let mut fills = Vec::new();
         self.mesh_marks(&mut more, &mut fills);
+        if let Hold::Shape(held) = &self.hold {
+            path(held.line(), 3.0, tokens::ACCENT, &mut more);
+        }
         if let Hold::Line(points) = &self.hold {
             let color = if self.now_tool() == Tool::Guide { tokens::ACCENT } else { shown(tokens::ACCENT, 0.6) };
             path(points, 3.0, color, &mut more);
@@ -836,6 +839,7 @@ impl App {
                     value_small(ui, label("step.amount"), &mut self.settings.smooth, Spec::part(0.6));
                 }
             }
+            Tool::Shape => self.shape_bar(ui),
             Tool::Fill => self.fill_bar(ui, size.curved()),
             Tool::Move => {
                 let spec = Spec::new(0.0, 0.5, 0.0).percent().curved();

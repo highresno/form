@@ -3,8 +3,11 @@
 use app_mesh::{Bvh, NONE};
 use glam::Vec3;
 
+/// New points and the faces with them.
+pub type Patch = (Vec<Vec3>, Vec<[u32; 4]>);
+
 /// `rim`: once around. The faces number the rim first and then the new points. An odd rim gives one triangle.
-pub fn patch(rim: &[Vec3], ground: Option<&Bvh>) -> Option<(Vec<Vec3>, Vec<[u32; 4]>)> {
+pub fn patch(rim: &[Vec3], ground: Option<&Bvh>) -> Option<Patch> {
     let n = rim.len();
     if n < 3 {
         return None;
@@ -12,7 +15,7 @@ pub fn patch(rim: &[Vec3], ground: Option<&Bvh>) -> Option<(Vec<Vec3>, Vec<[u32;
     if n == 3 {
         return Some((Vec::new(), vec![[0, 1, 2, NONE]]));
     }
-    let mut faces = Vec::new();
+    let mut faces: Vec<[u32; 4]> = Vec::new();
     let mut ring: Vec<u32> = (0..n as u32).collect();
     if n % 2 == 1 {
         // The sharpest corner is cut off.
@@ -22,9 +25,21 @@ pub fn patch(rim: &[Vec3], ground: Option<&Bvh>) -> Option<(Vec<Vec3>, Vec<[u32;
         ring.remove(i);
     }
     let at: Vec<Vec3> = ring.iter().map(|i| rim[*i as usize]).collect();
-    let n = at.len();
     let (start, wide) = corners(&at)?;
-    let tall = n / 2 - wide;
+    let (points, own) = grid(&at, start, wide, ground)?;
+    let to = |i: u32| {
+        let i = i as usize;
+        if i < ring.len() { ring[i] } else { (i - ring.len() + rim.len()) as u32 }
+    };
+    faces.extend(own.iter().map(|f| f.map(to)));
+    Some((points, faces))
+}
+
+/// A grid inside a rim with an even number of points: its first corner, and how many quads it is wide.
+pub fn grid(at: &[Vec3], start: usize, wide: usize, ground: Option<&Bvh>) -> Option<Patch> {
+    let n = at.len();
+    let tall = (n / 2).checked_sub(wide).filter(|t| *t > 0 && wide > 0 && n.is_multiple_of(2))?;
+    let mut faces = Vec::new();
     let side = |i: usize| (start + i) % n;
     // Two sides from corner to corner, and the two across.
     let low = |x: usize| side(x);
@@ -48,9 +63,9 @@ pub fn patch(rim: &[Vec3], ground: Option<&Bvh>) -> Option<(Vec<Vec3>, Vec<[u32;
                     let across = at[left(y)].lerp(at[right(y)], u) + at[low(x)].lerp(at[high(x)], v);
                     let corners = at[low(0)].lerp(at[low(wide)], u).lerp(at[high(0)].lerp(at[high(wide)], u), v);
                     points.push(across - corners);
-                    (rim.len() + points.len() - 1) as u32
+                    (n + points.len() - 1) as u32
                 },
-                |i| ring[i],
+                |i| i as u32,
             );
         }
     }
@@ -64,13 +79,13 @@ pub fn patch(rim: &[Vec3], ground: Option<&Bvh>) -> Option<(Vec<Vec3>, Vec<[u32;
     for _ in 0..8 {
         let place = |i: u32, points: &[Vec3]| {
             let i = i as usize;
-            if i < rim.len() { rim[i] } else { points[i - rim.len()] }
+            if i < n { at[i] } else { points[i - n] }
         };
         for y in 1..tall {
             for x in 1..wide {
                 let near = [get(x - 1, y), get(x + 1, y), get(x, y - 1), get(x, y + 1)];
                 let middle = near.iter().map(|i| place(*i, &points)).sum::<Vec3>() / 4.0;
-                let i = get(x, y) as usize - rim.len();
+                let i = get(x, y) as usize - n;
                 points[i] = land(points[i].lerp(middle, 0.6));
             }
         }
@@ -98,6 +113,7 @@ fn corners(rim: &[Vec3]) -> Option<(usize, usize)> {
     let long = |from: usize, count: usize| -> f32 {
         (0..count).map(|i| rim[(from + i) % n].distance(rim[(from + i + 1) % n])).sum()
     };
+    let step = (long(0, n) / n as f32).max(1e-12);
     let mut best = None;
     let mut most = f32::NEG_INFINITY;
     for wide in 1..n / 2 {
@@ -110,7 +126,12 @@ fn corners(rim: &[Vec3]) -> Option<(usize, usize)> {
             let whole = sides.iter().sum::<f32>().max(1e-12);
             let uneven = ((sides[0] - sides[2]).abs() + (sides[1] - sides[3]).abs()) / whole;
             let narrow = 1.0 - wide.min(tall) as f32 / wide.max(tall) as f32;
-            let score = bends - uneven * 3.0 - narrow * 0.4;
+            // Each quad about as long as it is wide.
+            let across = |a: usize, b: usize| rim[a % n].distance(rim[b % n]);
+            let up = across(all[0] + wide / 2, all[2] + wide - wide / 2) / (tall as f32 * step);
+            let over = across(all[1] + tall / 2, all[3] + tall - tall / 2) / (wide as f32 * step);
+            let drawn = up.max(1e-6).ln().max(0.0) + over.max(1e-6).ln().max(0.0);
+            let score = bends - uneven * 3.0 - narrow * 0.4 - drawn * 2.5;
             if score > most {
                 (most, best) = (score, Some((start, wide)));
             }

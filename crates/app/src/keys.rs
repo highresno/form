@@ -23,6 +23,8 @@ pub const LIST: &[(&str, &str)] = &[
     ("keys.choose_more", "Shift + click"),
     ("tool.pen", "P"),
     ("tool.knife", "K"),
+    ("tool.shape", "O"),
+    ("keys.even", "Shift"),
     ("tool.fill", "Shift + F"),
     ("action.accept", "Enter"),
     ("tool.tweak", "Shift + W"),

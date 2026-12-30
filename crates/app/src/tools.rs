@@ -19,6 +19,7 @@ pub enum Tool {
     Select,
     Pen,
     Knife,
+    Shape,
     /// Automatic quads where he marks.
     Fill,
     Guide,
@@ -42,6 +43,7 @@ impl Tool {
                 Self::Select,
                 Self::Pen,
                 Self::Knife,
+                Self::Shape,
                 Self::Fill,
                 Self::Move,
                 Self::Relax,
@@ -61,6 +63,7 @@ impl Tool {
             Self::Select => "tool.select",
             Self::Pen => "tool.pen",
             Self::Knife => "tool.knife",
+            Self::Shape => "tool.shape",
             Self::Fill => "tool.fill",
             Self::Guide => "tool.guide",
             Self::Density => "tool.density",
@@ -82,6 +85,7 @@ impl Tool {
             Self::Select => "cursor",
             Self::Pen => "pen",
             Self::Knife => "knife",
+            Self::Shape => "circle",
             Self::Fill => "autofill",
             Self::Guide => "guide",
             Self::Density => "density",
@@ -103,6 +107,7 @@ impl Tool {
             Self::Select => "V",
             Self::Pen => "P",
             Self::Knife => "K",
+            Self::Shape => "O",
             Self::Fill => "Shift+F",
             Self::Guide => "D",
             Self::Density => "T",
@@ -127,6 +132,7 @@ impl Tool {
                 (Tool::Select, NONE, Key::V),
                 (Tool::Pen, NONE, Key::P),
                 (Tool::Knife, NONE, Key::K),
+                (Tool::Shape, NONE, Key::O),
                 (Tool::Guide, NONE, Key::D),
                 (Tool::Density, NONE, Key::T),
                 (Tool::Move, Modifiers::SHIFT, Key::W),
@@ -179,6 +185,7 @@ pub enum Hold {
     /// Points of the mesh he works on by hand.
     Mesh(Box<crate::mesh::Held>),
     Pen(crate::pen::PenHold),
+    Shape(Box<crate::shape::ShapeHold>),
     /// A rectangle around what he chooses of the mesh. `add`: to what is chosen already.
     Box {
         from: Pos2,
@@ -332,6 +339,7 @@ impl App {
         let is_on_model = d.shaped.is_none()
             || self.workspace == Workspace::Retopo
                 && (matches!(self.now_tool(), Tool::Guide | Tool::Density | Tool::Fill)
+                    || self.now_tool() == Tool::Shape && self.has_under()
                     || self.show == crate::app::Show::Source);
         let ray = eye.ray(at);
         if is_on_model {
@@ -418,6 +426,7 @@ impl App {
             Tool::Select if self.workspace == Workspace::Retopo => self.select(ui, eye, at),
             Tool::Select => {}
             Tool::Pen | Tool::Knife => self.press_pen(at),
+            Tool::Shape => self.press_shape(at),
             Tool::Guide | Tool::Density | Tool::Relax | Tool::Fill => {
                 if let Some(p) = place {
                     self.hold = Hold::Line(vec![p]);
@@ -579,6 +588,12 @@ impl App {
                     self.pull_pen(eye, held, to);
                 }
             }
+            Hold::Shape(mut held) => {
+                if let Some(eye) = eye {
+                    self.pull_shape(eye, &mut held, to, ui.input(|i| i.modifiers.shift));
+                }
+                self.hold = Hold::Shape(held);
+            }
             Hold::Box { from, add, click, .. } => self.hold = Hold::Box { from, to, add, click },
             Hold::Decal(held) => {
                 if let Some(eye) = eye {
@@ -656,6 +671,7 @@ impl App {
                 self.release_mesh();
             }
             Hold::Pen(held) => self.release_pen(held),
+            Hold::Shape(held) => self.release_shape(*held),
             Hold::Box { from, to, add, click } => {
                 if let Some(eye) = self.space_eye {
                     self.end_box(&eye, from, to, add, click);

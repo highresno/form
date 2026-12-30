@@ -21,6 +21,7 @@ mod pen;
 mod pick;
 mod picture;
 mod settings;
+mod shape;
 mod shelf;
 mod start;
 mod tools;

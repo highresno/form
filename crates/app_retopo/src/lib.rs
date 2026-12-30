@@ -13,6 +13,7 @@ pub mod patch;
 pub mod pen;
 mod pull;
 mod reach;
+pub mod shape;
 mod solve;
 pub mod steps;
 mod surf;

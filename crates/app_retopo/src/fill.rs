@@ -521,6 +521,17 @@ fn lay_and_sew(piece: &Piece, ground: &Piece, own: &Own<'_>, job: &Job<'_>, mirr
     }
     let settings = Settings { quads: quads.round().max(4.0) as u32, ..job.settings.clone() };
     let new = remesh(piece, job.part, &settings, job.steps, &[])?;
+    Some(sew_on(&new, &ground.tree, own, job, mirrors, false))
+}
+
+/// Joins quads that lie beside what he has made to it. The mesh stays; `new` too when it `is_held`.
+pub fn join_to(mesh: &QuadMesh, new: &QuadMesh, tree: &Bvh, quad: f32, part: u32) -> Added {
+    let settings = Settings::default();
+    let job = Job { part, marks: &[], is_whole: true, quad, settings: &settings, steps: &[], mirrors: &[], near: 0.0 };
+    sew_on(new, tree, &Own::new(mesh, part), &job, &[], true)
+}
+
+fn sew_on(new: &QuadMesh, tree: &Bvh, own: &Own<'_>, job: &Job<'_>, mirrors: &[Mirror], is_held: bool) -> Added {
     let count = own.mesh.points.len();
     let to = |i: u32| if i == NONE { NONE } else { i + count as u32 };
     let mut out = Pulled {
@@ -529,13 +540,15 @@ fn lay_and_sew(piece: &Piece, ground: &Piece, own: &Own<'_>, job: &Job<'_>, mirr
         faces: new.faces.iter().map(|f| f.map(to)).collect(),
     };
     out.hold.resize(count + new.points.len(), Hold::Free);
-    hold_sharp(&mut out, &new, count);
+    hold_sharp(&mut out, new, count);
     let mut near_seam: HashSet<u32> = HashSet::new();
     let normals = new.point_normals();
+    // The gap was made for one quad, or it is as wide as what was taken away left it.
+    let reach = if is_held { 1.1 } else { 0.57 };
     for rim in rims(&new.faces) {
         // The other way around, side by side with the rim of what he has made.
         let rim: Vec<u32> = rim.into_iter().rev().collect();
-        for (theirs, ours) in seams(own, &new, &normals, &rim, job) {
+        for (theirs, ours) in seams(own, new, &normals, &rim, job.quad, reach) {
             let at = |i: &u32| out.points[*i as usize].as_vec3();
             let ours: Vec<u32> = ours.iter().map(|i| to(*i)).collect();
             let (a, b): (Vec<Vec3>, Vec<Vec3>) = (theirs.iter().map(at).collect(), ours.iter().map(at).collect());
@@ -564,10 +577,13 @@ fn lay_and_sew(piece: &Piece, ground: &Piece, own: &Own<'_>, job: &Job<'_>, mirr
             out.hold[p] = Hold::Edge;
         }
     }
+    if is_held {
+        (count..out.points.len()).for_each(|p| out.hold[p] = Hold::Corner);
+    }
     tidy::join_up(&mut out);
     tidy::pair_triangles(&mut out);
     end_at_rim(&mut out, count, &on_mirror);
-    tidy::relax(&mut out, &ground.tree, 12);
+    tidy::relax(&mut out, tree, 12);
     // Only what is new, with new numbers.
     let mut number: HashMap<u32, u32> = HashMap::new();
     let mut points = Vec::new();
@@ -586,7 +602,7 @@ fn lay_and_sew(piece: &Piece, ground: &Piece, own: &Own<'_>, job: &Job<'_>, mirr
             })
         })
         .collect();
-    Some(Added { part: vec![job.part; faces.len()], points, faces })
+    Added { part: vec![job.part; faces.len()], points, faces }
 }
 
 /// Points on edges that bend stay on them.
@@ -604,12 +620,19 @@ fn hold_sharp(out: &mut Pulled, new: &QuadMesh, count: usize) {
 }
 
 /// Where the rim of the new quads runs beside his: the points of both, the same way.
-fn seams(own: &Own<'_>, new: &QuadMesh, normals: &[Vec3], rim: &[u32], job: &Job<'_>) -> Vec<(Vec<u32>, Vec<u32>)> {
+fn seams(
+    own: &Own<'_>,
+    new: &QuadMesh,
+    normals: &[Vec3],
+    rim: &[u32],
+    quad: f32,
+    reach: f32,
+) -> Vec<(Vec<u32>, Vec<u32>)> {
     let n = rim.len();
     let beside = |i: u32| -> Option<(usize, usize)> {
         let (p, up) = (new.points[i as usize], normals[i as usize]);
         let (far, long) = own.near(p, up)?;
-        if far > (long + job.quad) * 0.42 * 1.35 {
+        if far > (long + quad) * reach {
             return None;
         }
         let mut best = None;
@@ -622,7 +645,7 @@ fn seams(own: &Own<'_>, new: &QuadMesh, normals: &[Vec3], rim: &[u32], job: &Job
                 }
             }
         }
-        best.filter(|_| least < (long + job.quad) * 1.5)
+        best.filter(|_| least < (long + quad) * 1.5)
     };
     let found: Vec<Option<(usize, usize)>> = rim.iter().map(|i| beside(*i)).collect();
     // Around both of them, once.
@@ -666,7 +689,7 @@ fn seams(own: &Own<'_>, new: &QuadMesh, normals: &[Vec3], rim: &[u32], job: &Job
             all.windows(2).map(|w| mesh.points[w[0] as usize].distance(mesh.points[w[1] as usize])).sum()
         };
         let (a, b) = (long(own.mesh, &theirs), long(new, &ours));
-        if ours.len() > 1 && theirs.len() > 1 && a < b * 2.5 + job.quad * 2.0 && b < a * 2.5 + job.quad * 2.0 {
+        if ours.len() > 1 && theirs.len() > 1 && a < b * 2.5 + quad * 2.0 && b < a * 2.5 + quad * 2.0 {
             out.push((theirs, ours));
         }
     }

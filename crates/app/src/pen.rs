@@ -80,7 +80,7 @@ impl App {
     }
 
     /// The part of the model at a place, for quads that touch no others.
-    fn part_at(&self, p: Vec3) -> u32 {
+    pub fn part_at(&self, p: Vec3) -> u32 {
         let Some(d) = self.doc.as_ref().filter(|_| self.has_under()) else { return 0 };
         d.loaded.tree.nearest(p).map_or(0, |n| d.loaded.model.source.part_of(n.triangle) as u32)
     }
