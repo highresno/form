@@ -537,10 +537,14 @@ impl App {
                     d.loaded = shaped.loaded.clone();
                     self.engine.set_model(&d.loaded.model, &d.loaded.tree);
                     // What he writes stays in sight.
-                    let is_written = std::mem::take(&mut self.follow_words) && d.loaded.pieces.is_empty();
-                    if std::mem::take(&mut self.show_new) || was_empty || is_written {
+                    let is_written = self.follow_words && d.loaded.pieces.is_empty();
+                    if self.show_new || was_empty || is_written {
                         self.camera.frame(d.loaded.model.source.bounds());
                     }
+                }
+                // He may have written more since this was asked for.
+                if shaped.project.forms == d.store.get().forms {
+                    (self.show_new, self.follow_words) = (false, false);
                 }
                 self.engine.set_surface(&shaped.surface);
                 d.shaped = Some(shaped);
