@@ -51,6 +51,7 @@ pub const LIST: &[(&str, &str)] = &[
     ("keys.value", "Backspace"),
     ("action.undo", "Ctrl + Z"),
     ("action.redo", "Ctrl + Shift + Z"),
+    ("action.new", "Ctrl + N"),
     ("action.open_project", "Ctrl + O"),
     ("action.open_model", "Ctrl + I"),
     ("action.save", "Ctrl + S"),
@@ -87,6 +88,9 @@ impl App {
         }
         if hit(CTRL, Key::S) {
             self.save(false);
+        }
+        if hit(CTRL, Key::N) {
+            self.new_file();
         }
         if hit(CTRL, Key::O) {
             self.ask_open(Want::Project);

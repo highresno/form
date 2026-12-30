@@ -2,6 +2,8 @@
 app.name = Form
 app.window = Form
 
+project.new = Untitled
+
 # Workspaces
 workspace.retopo = Retopo
 workspace.uv = UV
@@ -23,6 +25,7 @@ action.save = Save
 action.save_as = Save as
 action.export = Export
 action.start = Start
+action.new = New file
 action.open_model = Open model
 action.open_project = Open project
 action.keys = Keys

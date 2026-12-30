@@ -72,10 +72,11 @@ fn draw(mesh: &QuadMesh, path: &str, turn: f32) {
     let (low, high) = mesh.points.iter().fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(a, b), p| (a.min(*p), b.max(*p)));
     let (mid, size) = ((low + high) / 2.0, (high - low).length());
     let (sin, cos) = turn.to_radians().sin_cos();
-    let look = -vec3(sin * 0.85, -cos * 0.85, 0.5).normalize();
+    let high_up = env("TILT", 0.5);
+    let look = -vec3(sin * 0.85, -cos * 0.85, high_up).normalize();
     let right = look.cross(Vec3::Z).normalize();
     let up = right.cross(look);
-    let n = 900;
+    let n = env("SIZE", 900.0) as u32;
     let picture = image::RgbImage::from_fn(n, n, |x, y| {
         let (u, v) = ((x as f32 / n as f32 - 0.5) * size * 0.95, (0.5 - y as f32 / n as f32) * size * 0.95);
         let from_point = mid + right * u + up * v - look * size * 2.0;

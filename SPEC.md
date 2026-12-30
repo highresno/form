@@ -2,6 +2,7 @@
 
 A standalone Windows program for hard-surface models: open a model, lay clean quads over it, unwrap, bake, paint in layers, export. Everything can be changed later. The approved picture of it is the prototype `form-v1`.
 
+- **New file** (Ctrl+N): an empty project. A model with no points is allowed everywhere; its box is the room something is going to stand in.
 - **Retopo**: automatic quads over any OBJ, GLB, glTF or STL; a list of steps on top (guide, density, move, relax, add and remove loop); lock a part; X, Y, Z symmetry; or use the mesh as it is.
 - **UV**: seams by angle and along the lines of the quads, cut and join by hand, move islands, checker.
 - **Bake**: normal, ambient occlusion, curvature, thickness, position, part ID.

@@ -45,14 +45,18 @@ impl Source {
         self.triangles[triangle].map(|i| self.points[i as usize])
     }
 
+    /// With nothing in it: the room something is going to stand in.
     pub fn bounds(&self) -> [Vec3; 2] {
+        if self.points.is_empty() {
+            return [Vec3::NEG_ONE, Vec3::ONE];
+        }
         self.points.iter().fold([Vec3::INFINITY, Vec3::NEG_INFINITY], |[a, b], p| [a.min(*p), b.max(*p)])
     }
 
     /// The largest side of the box around it.
     pub fn size(&self) -> f32 {
         let [a, b] = self.bounds();
-        if a.x > b.x { 1.0 } else { (b - a).max_element().max(1e-9) }
+        (b - a).max_element().max(1e-9)
     }
 
     pub fn part_of(&self, triangle: u32) -> usize {

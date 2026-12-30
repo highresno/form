@@ -85,6 +85,9 @@ impl App {
         icon(ui.painter(), "down", pos2(rect.max.x - 10.0, rect.center().y), 12.0, tokens::TEXT_MUTED);
         menu_under(&r, false, |ui| {
             ui.set_width(tokens::MENU_WIDTH + 40.0);
+            if menu_row(ui, Some("plus"), label("action.new"), "Ctrl+N", false, true) {
+                self.new_file();
+            }
             if menu_row(ui, Some("cube"), label("action.open_model"), "Ctrl+I", false, true) {
                 self.ask_open(Want::Model);
             }

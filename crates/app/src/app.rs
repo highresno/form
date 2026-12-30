@@ -191,6 +191,7 @@ enum Leaving {
     Open(PathBuf),
     Sample(String),
     Pick(Want),
+    New,
 }
 
 impl App {
@@ -371,6 +372,10 @@ impl App {
                 self.post.away(move |post| work::sample(post, &code));
             }
             Leaving::Pick(want) => self.pick(want),
+            Leaving::New => {
+                self.busy = Some("note.opening");
+                self.post.away(work::empty);
+            }
         }
     }
 
@@ -380,6 +385,11 @@ impl App {
 
     pub fn open_sample(&mut self, code: &str) {
         self.leave(Leaving::Sample(code.to_owned()));
+    }
+
+    /// A project with nothing in it yet.
+    pub fn new_file(&mut self) {
+        self.leave(Leaving::New);
     }
 
     pub fn ask_open(&mut self, want: Want) {

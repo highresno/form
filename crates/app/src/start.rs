@@ -22,6 +22,9 @@ impl App {
         text(ui.painter(), at, Align2::LEFT_CENTER, label("app.name"), Type::Large, tokens::TEXT, 200.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = tokens::SPACE_2;
+            if button(ui, Some("plus"), label("action.new"), true).clicked() {
+                self.new_file();
+            }
             if button(ui, Some("cube"), label("start.open_model"), true).clicked() {
                 self.ask_open(Want::Model);
             }

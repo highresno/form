@@ -130,6 +130,11 @@ pub fn sample(post: &Post, code: &str) {
     }
 }
 
+/// Nothing in it yet.
+pub fn empty(post: &Post) {
+    fresh(post, Source { name: app_labels::label("project.new").to_owned(), ..Source::default() });
+}
+
 fn fresh(post: &Post, source: Source) {
     let mut project = Project { name: source.name.clone(), ..Project::default() };
     // Smaller maps where there is no graphics card, for tests.

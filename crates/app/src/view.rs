@@ -3,6 +3,7 @@
 use crate::app::{App, Show, Workspace, inside};
 use crate::camera::Eye;
 use crate::tools::{Hold, Hover, Part, Tool, line, path};
+use crate::work::Want;
 use app_docking::Panel;
 use app_engine::{Channel, Line, Look, Mode, Scene};
 use app_labels::label;
@@ -11,8 +12,8 @@ use app_project::mirrors;
 use app_retopo::steps::Step;
 use app_ui_kit::tokens::{self, Type};
 use app_ui_kit::{
-    Pick, Spec, chip, dropdown, icon_button, icon_button_at, menu_heading, menu_row, menu_under, segmented, separator,
-    text, tool_button, value_small,
+    Pick, Spec, button, chip, dropdown, icon_button, icon_button_at, menu_heading, menu_row, menu_under, segmented,
+    separator, text, tool_button, value_small,
 };
 use egui::{Align2, Color32, Key, PointerButton, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
 use glam::{Mat4, Vec3};
@@ -93,6 +94,7 @@ impl App {
             return;
         }
         self.gizmo(ui, rect);
+        self.first_thing(ui, rect);
         let b = tokens::CONTROL;
         let at = pos2(rect.min.x + 8.0, rect.max.y - 8.0 - b);
         let place = |i: f32| Rect::from_min_size(at + vec2(i * (b + 4.0), 0.0), vec2(b, b));
@@ -102,6 +104,19 @@ impl App {
         let ortho = self.camera.end().ortho;
         if icon_button_at(ui, place(1.0), "cube", &tip("action.perspective", "5"), !ortho, true).clicked() {
             self.camera.toggle_ortho();
+        }
+    }
+
+    /// In an empty project: what he can begin with.
+    fn first_thing(&mut self, ui: &mut Ui, rect: Rect) {
+        if self.doc.as_ref().is_none_or(|d| !d.loaded.model.source.points.is_empty()) {
+            return;
+        }
+        let place = Rect::from_center_size(rect.center(), vec2(150.0, tokens::CONTROL));
+        let layout = egui::Layout::centered_and_justified(egui::Direction::LeftToRight);
+        let mut own = ui.new_child(egui::UiBuilder::new().max_rect(place).layout(layout));
+        if button(&mut own, Some("cube"), label("action.open_model"), true).clicked() {
+            self.ask_open(Want::Model);
         }
     }
 

@@ -120,6 +120,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_project_with_nothing_in_it_opens_again() {
+        let path = std::env::temp_dir().join("form_nothing.form");
+        save(&path, &Project { name: "Untitled".into(), ..Project::default() }, &Model::new(Source::default()))
+            .unwrap();
+        let (project, model) = open(&path).unwrap();
+        assert_eq!((project.name.as_str(), model.source.points.len(), model.size), ("Untitled", 0, 2.0));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn a_mask_from_the_first_format_becomes_the_master() {
         let old = r#"{"id":4,"kind":"paint","hidden_first":true,"strokes":[
             {"to":"content","color":[1,0,0]},{"to":"mask","erase":false},{"to":"mask","erase":true}]}"#;
