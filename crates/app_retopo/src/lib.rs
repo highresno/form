@@ -3,11 +3,13 @@
 
 mod even;
 mod field;
+pub mod fill;
 mod guide;
 pub mod hand;
 mod line_up;
 mod map;
 mod mirror;
+pub mod patch;
 pub mod pen;
 mod pull;
 mod reach;
@@ -99,25 +101,26 @@ impl Piece {
         light
     }
 
-    pub fn new(source: &Source, part: usize) -> Self {
-        let p = &source.parts[part];
-        let mut number = vec![NONE; source.points.len()];
+    /// Some triangles by themselves.
+    fn of(all: &[Vec3], triangles: &[[u32; 3]]) -> Self {
+        let mut number = vec![NONE; all.len()];
         let mut points = Vec::new();
-        let range = p.first as usize..(p.first + p.count) as usize;
-        let triangles: Vec<[u32; 3]> = source.triangles[range]
-            .iter()
-            .map(|t| {
-                t.map(|i| {
-                    if number[i as usize] == NONE {
-                        number[i as usize] = points.len() as u32;
-                        points.push(source.points[i as usize]);
-                    }
-                    number[i as usize]
-                })
-            })
-            .collect();
+        let mut to = |i: u32| {
+            let own = &mut number[i as usize];
+            if *own == NONE {
+                *own = points.len() as u32;
+                points.push(all[i as usize]);
+            }
+            *own
+        };
+        let triangles: Vec<[u32; 3]> = triangles.iter().map(|t| t.map(&mut to)).collect();
         let tree = Bvh::new(&points, &triangles);
         Self { points, triangles, tree, light: Mutex::default() }
+    }
+
+    pub fn new(source: &Source, part: usize) -> Self {
+        let p = &source.parts[part];
+        Self::of(&source.points, &source.triangles[p.first as usize..(p.first + p.count) as usize])
     }
 
     pub fn bounds(&self) -> [Vec3; 2] {
@@ -129,22 +132,7 @@ impl Piece {
         let [low, high] = self.bounds();
         let near = (high - low).max_element() * 1e-5;
         let (all, triangles) = mirror::half(&self.points, &self.triangles, axis, at, near);
-        let mut number = vec![NONE; all.len()];
-        let mut points = Vec::new();
-        let triangles: Vec<[u32; 3]> = triangles
-            .iter()
-            .map(|t| {
-                t.map(|i| {
-                    if number[i as usize] == NONE {
-                        number[i as usize] = points.len() as u32;
-                        points.push(all[i as usize]);
-                    }
-                    number[i as usize]
-                })
-            })
-            .collect();
-        let tree = Bvh::new(&points, &triangles);
-        Self { points, triangles, tree, light: Mutex::default() }
+        Self::of(&all, &triangles)
     }
 
     pub fn area(&self) -> f64 {

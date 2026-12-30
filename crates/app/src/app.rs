@@ -119,6 +119,7 @@ pub struct App {
     /// What is chosen of the mesh in Retopo.
     pub picked: app_retopo::hand::Picked,
     pub pen: crate::pen::Pen,
+    pub filling: crate::fill::Filling,
     pub topo: Option<Arc<crate::mesh::Topo>>,
     pub live: Option<crate::mesh::Live>,
     /// Where he pressed to turn the view with the first button.
@@ -257,6 +258,7 @@ impl App {
             chosen: Chosen::default(),
             show: Show::Quads,
             pen: Default::default(),
+            filling: Default::default(),
             picked: app_retopo::hand::Picked { kind: app_retopo::hand::Kind::Point, ..Default::default() },
             topo: None,
             live: None,
@@ -384,8 +386,12 @@ impl App {
     }
 
     pub fn undo(&mut self, back: bool) {
-        // Dots that are no face yet are not in the project: they go one by one.
+        // Dots that are no face yet, and marks for quads he has not accepted, are not in the project: they go one by one.
         if back && self.pen.dots.pop().is_some() {
+            self.hold = Hold::None;
+            return;
+        }
+        if back && self.filling.step_back() {
             self.hold = Hold::None;
             return;
         }
@@ -577,6 +583,8 @@ impl App {
                 });
                 self.picked.clear();
                 self.pen = Default::default();
+                self.filling.clear();
+                self.filling.quad = None;
                 self.flat = None;
                 self.pictures.iter_mut().for_each(Picture::forget);
                 if let Some(crate::work::Restored(kept)) = restored {
@@ -664,6 +672,7 @@ impl App {
                     self.tidy_picked(old.as_ref().map(|s| &*s.surface.mesh.faces));
                 }
             }
+            News::Filled(offer) => self.take_offer(offer),
             News::Laid(done, of) => self.laying = Some(done as f32 / of.max(1) as f32),
             News::Exported(folder) => {
                 self.busy = None;
@@ -791,6 +800,7 @@ impl App {
             self.post.ctx.request_repaint();
         }
         self.bring_layers();
+        self.keep_filling();
     }
 
     pub fn is_asking(&self) -> bool {
@@ -851,10 +861,11 @@ impl App {
         }
         let words = self.busy.map(|b| (label(b).to_owned(), None));
         let laying = self.laying.map(|p| (label("note.working").to_owned(), Some(p)));
+        let filling = self.filling.is_waiting().then(|| (label("note.working").to_owned(), None));
         let is_full = self.doc.as_ref().and_then(|d| d.baked.as_ref()).is_some_and(|b| b.1);
         let baking =
             self.baking.map(|p| (label(if is_full { "bake.working" } else { "note.preparing" }).to_owned(), Some(p)));
-        if let Some((words, part)) = words.or(laying).or(baking) {
+        if let Some((words, part)) = words.or(laying).or(filling).or(baking) {
             let words = part.map_or(words.clone(), |p| format!("{words} {:.0} %", p * 100.0));
             let rect = plate(ui, at, Align2::CENTER_BOTTOM, None, &words, tokens::TEXT_MUTED);
             let painter =

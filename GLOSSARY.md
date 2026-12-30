@@ -11,6 +11,7 @@
 | Mesh from file | the model used just as it came | `Retopo::keep`, `shape.rs` |
 | Edited mesh | the mesh he works on by hand | `Retopo::hand`, `app_retopo::hand`, `mesh.rs` |
 | Step | one change on top of the automatic quads | `app_retopo::Step` |
+| Mark, offer | where automatic quads are wanted, and the quads he sees before he accepts them | `app_retopo::fill`, `app/src/fill.rs` |
 | Odd point | where not four quads meet | `field.rs` |
 | Island, seam | a piece of the flat map, and a cut | `app_uv` |
 | Mask | where a layer shows; generated or painted | `app_project::layers` |

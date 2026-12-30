@@ -72,6 +72,13 @@ pub struct Topo {
     points: usize,
 }
 
+impl Topo {
+    pub fn mean_edge(&self) -> f32 {
+        let long = |e: &[u32; 2]| self.places[e[0] as usize].distance(self.places[e[1] as usize]);
+        self.edges.ends.iter().map(long).sum::<f32>() / self.edges.ends.len().max(1) as f32
+    }
+}
+
 /// How the mesh was when he began a stroke that changes it all the way.
 pub struct Live {
     base: Arc<HandMesh>,
@@ -949,6 +956,7 @@ impl App {
         }
         let Some(mesh) = self.work_mesh() else { return };
         self.pen_marks(lines, fills);
+        self.fill_marks(lines, fills);
         let mut face = |f: u32, color: Color32| {
             let Some(own) = mesh.faces.get(f as usize) else { return };
             let c: Vec<Vec3> = QuadMesh::corners(own).iter().map(|i| mesh.points[*i as usize]).collect();

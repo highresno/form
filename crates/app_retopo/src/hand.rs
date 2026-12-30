@@ -329,6 +329,12 @@ pub fn near_of(size: f32) -> f32 {
 }
 
 impl HandMesh {
+    /// More faces, some of them between points that are there. The map of the file says nothing about them.
+    pub fn add(&mut self, new: &crate::fill::Added) {
+        new.put_on(&mut self.mesh);
+        self.uvs.clear();
+    }
+
     fn add_face(&mut self, face: [u32; 4], part: u32) {
         self.mesh.faces.push(face);
         self.mesh.part.push(part);

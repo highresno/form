@@ -5,6 +5,7 @@ Native Rust, egui and wgpu. All UI text is English, even though Magnus writes in
 - Check: `cargo check --workspace` · tests: `cargo test --profile quick --workspace` · run: `cargo run --profile quick -p app`
 - Windows file: `cargo build --release --target x86_64-pc-windows-gnu -p app` (needs mingw-w64)
 - Look at quads without the window: `cargo run --profile quick -p app_retopo --example look <sample|file> <quads> <picture> [turn] [part]` (`RUST_LOG=app_retopo=debug`, `RINGS=1` tells how long the loops are)
+- Look at filled areas: `cargo run --profile quick -p app_retopo --example fill <sample|file> <quad %> <picture> [turn]` (what is kept and marked is at the top of the file)
 - Look at letters: `cargo run --profile quick -p app_outline --example letters` (what it takes is at the top of the file); `shapes - -` draws the simple shapes
 - Pictures for the shelf: `cargo run --release -p app_engine --example thumbs <out> [library]`
 - For tries: `FORM_MAP=512` smaller maps, `FORM_ANSWER=<folder>` answers file dialogs, `FORM_LIBRARY=<folder>`, `FORM_WAY=0..3` way to the graphics card

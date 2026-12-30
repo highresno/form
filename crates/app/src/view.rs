@@ -836,6 +836,7 @@ impl App {
                     value_small(ui, label("step.amount"), &mut self.settings.smooth, Spec::part(0.6));
                 }
             }
+            Tool::Fill => self.fill_bar(ui, size.curved()),
             Tool::Move => {
                 let spec = Spec::new(0.0, 0.5, 0.0).percent().curved();
                 value_small(ui, label("step.radius"), &mut self.settings.move_reach, spec);
@@ -858,6 +859,25 @@ impl App {
             ui.add_space(4.0);
             let at = ui.cursor().left_center();
             text(ui.painter(), at, Align2::LEFT_CENTER, &words, Type::NumberThin, tokens::TEXT_MUTED, 120.0);
+        }
+    }
+
+    fn fill_bar(&mut self, ui: &mut Ui, size: Spec) {
+        value_small(ui, label("step.radius"), &mut self.settings.reach, size);
+        self.topo();
+        let now = self.quad_long();
+        let mut long = now;
+        value_small(ui, label("fill.quad"), &mut long, Spec::new(0.002, 0.3, now).percent().curved());
+        if long != now {
+            self.filling.quad = Some(long);
+        }
+        let all = app_ui_kit::button(ui, Some("grid"), label("fill.all"), true);
+        if app_ui_kit::tip(all, label("fill.all_tip")).clicked() {
+            self.mark_all();
+        }
+        let is_ready = self.filling.is_ready();
+        if app_ui_kit::button(ui, Some("check"), label("action.accept"), is_ready).clicked() && is_ready {
+            self.accept_fill();
         }
     }
 

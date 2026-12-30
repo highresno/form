@@ -19,6 +19,8 @@ pub enum Tool {
     Select,
     Pen,
     Knife,
+    /// Automatic quads where he marks.
+    Fill,
     Guide,
     Density,
     Move,
@@ -40,6 +42,7 @@ impl Tool {
                 Self::Select,
                 Self::Pen,
                 Self::Knife,
+                Self::Fill,
                 Self::Move,
                 Self::Relax,
                 Self::AddLoop,
@@ -58,6 +61,7 @@ impl Tool {
             Self::Select => "tool.select",
             Self::Pen => "tool.pen",
             Self::Knife => "tool.knife",
+            Self::Fill => "tool.fill",
             Self::Guide => "tool.guide",
             Self::Density => "tool.density",
             Self::Move => "tool.tweak",
@@ -78,6 +82,7 @@ impl Tool {
             Self::Select => "cursor",
             Self::Pen => "pen",
             Self::Knife => "knife",
+            Self::Fill => "autofill",
             Self::Guide => "guide",
             Self::Density => "density",
             Self::Move => "move",
@@ -98,6 +103,7 @@ impl Tool {
             Self::Select => "V",
             Self::Pen => "P",
             Self::Knife => "K",
+            Self::Fill => "Shift+F",
             Self::Guide => "D",
             Self::Density => "T",
             Self::Move => "Shift+W",
@@ -117,6 +123,7 @@ impl Tool {
             Workspace::Retopo => &[
                 (Tool::AddLoop, Modifiers::COMMAND, Key::R),
                 (Tool::RemoveLoop, Modifiers::SHIFT, Key::R),
+                (Tool::Fill, Modifiers::SHIFT, Key::F),
                 (Tool::Select, NONE, Key::V),
                 (Tool::Pen, NONE, Key::P),
                 (Tool::Knife, NONE, Key::K),
@@ -135,7 +142,7 @@ impl Tool {
 
     /// Works on an area around the pointer.
     pub fn has_area(self) -> bool {
-        matches!(self, Self::Density | Self::Relax | Self::Brush | Self::Eraser)
+        matches!(self, Self::Fill | Self::Density | Self::Relax | Self::Brush | Self::Eraser)
     }
 }
 
@@ -324,7 +331,8 @@ impl App {
         let d = self.doc.as_ref()?;
         let is_on_model = d.shaped.is_none()
             || self.workspace == Workspace::Retopo
-                && (matches!(self.now_tool(), Tool::Guide | Tool::Density) || self.show == crate::app::Show::Source);
+                && (matches!(self.now_tool(), Tool::Guide | Tool::Density | Tool::Fill)
+                    || self.show == crate::app::Show::Source);
         let ray = eye.ray(at);
         if is_on_model {
             let s = &d.loaded.model.source;
@@ -410,7 +418,7 @@ impl App {
             Tool::Select if self.workspace == Workspace::Retopo => self.select(ui, eye, at),
             Tool::Select => {}
             Tool::Pen | Tool::Knife => self.press_pen(at),
-            Tool::Guide | Tool::Density | Tool::Relax => {
+            Tool::Guide | Tool::Density | Tool::Relax | Tool::Fill => {
                 if let Some(p) = place {
                     self.hold = Hold::Line(vec![p]);
                     self.relax_live();
@@ -470,10 +478,11 @@ impl App {
         }
     }
 
-    /// Guides and density tell where automatic quads go. A mesh that is used as it is has no use for them.
+    /// Guides and density tell where automatic quads go: all of them, or those he fills in beside his own. A mesh that is
+    /// used as it is has no use for them.
     pub fn can_use(&self, tool: Tool) -> bool {
         let is_for_automatic = matches!(tool, Tool::Guide | Tool::Density);
-        !is_for_automatic || self.doc.as_ref().is_none_or(|d| d.store.get().retopo.is_automatic())
+        !is_for_automatic || self.doc.as_ref().is_none_or(|d| !d.store.get().retopo.is_from_file())
     }
 
     fn press_loop(&mut self) {
@@ -633,6 +642,10 @@ impl App {
                     self.add_step("done.density", step);
                 }
                 Tool::Relax => self.end_step("done.relax"),
+                Tool::Fill => {
+                    let away = self.post.ctx.input(|i| i.modifiers.command);
+                    self.mark_area(line, away);
+                }
                 _ => {}
             },
             Hold::Point { by, .. } if by != Vec3::ZERO => self.end_step("done.move"),

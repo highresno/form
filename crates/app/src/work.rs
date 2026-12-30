@@ -55,6 +55,15 @@ impl Loaded {
         !Arc::ptr_eq(&self.high.source, &self.low)
     }
 
+    /// The surface of a part.
+    pub fn piece(&self, part: usize) -> Option<Arc<Piece>> {
+        if self.in_low_parts {
+            (part < self.model.source.parts.len()).then(|| Arc::new(Piece::new(&self.model.source, part)))
+        } else {
+            self.pieces.get(part).cloned()
+        }
+    }
+
     /// Whether this is how `project` wants it.
     fn is_for(&self, project: &Project) -> bool {
         self.forms == project.forms
@@ -115,6 +124,8 @@ pub enum News {
         path: PathBuf,
     },
     Shaped(Box<Shaped>),
+    /// Quads he may accept.
+    Filled(crate::fill::Offer),
     /// How many parts of how many.
     Laid(usize, usize),
     Exported(PathBuf),

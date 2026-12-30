@@ -23,6 +23,8 @@ pub const LIST: &[(&str, &str)] = &[
     ("keys.choose_more", "Shift + click"),
     ("tool.pen", "P"),
     ("tool.knife", "K"),
+    ("tool.fill", "Shift + F"),
+    ("action.accept", "Enter"),
     ("tool.tweak", "Shift + W"),
     ("action.frame_all", "F F, or Home"),
     ("keys.wire", "Shift + Z"),
@@ -138,6 +140,7 @@ impl App {
         if !self.pen.dots.is_empty() && hit(NONE, Key::Escape) {
             self.pen.dots.clear();
         }
+        self.fill_keys(ui);
         self.mesh_keys(ui);
         self.view_keys(ui);
         self.mask_keys(ui);

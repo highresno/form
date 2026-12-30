@@ -7,6 +7,7 @@ mod bar;
 mod camera;
 mod decals;
 mod export;
+mod fill;
 mod focus;
 mod home;
 mod islands;
