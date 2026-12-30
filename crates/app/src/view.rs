@@ -56,6 +56,9 @@ fn shown(color: Color32, part: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, (part * 255.0) as u8)
 }
 
+/// With more edges than this the lines would cover the whole model.
+const MOST_LINES: usize = 120_000;
+
 impl App {
     pub fn canvas_panel(&mut self, ui: &mut Ui) {
         let body = ui.max_rect();
@@ -337,12 +340,16 @@ impl App {
         let Some(shaped) = d.shaped.as_ref().filter(|_| has_wire) else { return };
         let mesh = &shaped.surface.mesh;
         let locked: Vec<u32> = d.store.get().retopo.locked.keys().copied().collect();
+        let is_dense = shaped.edges.ends.len() > MOST_LINES;
         let (dark, held) = (shown(Color32::BLACK, if is_quads { 0.75 } else { 0.35 }), shown(tokens::LOCKED, 0.7));
         for (e, ends) in shaped.edges.ends.iter().enumerate() {
             let [a, b] = ends.map(|i| mesh.points[i as usize]);
             let is_seam = self.workspace == Workspace::Uv && shaped.surface.unwrap.is_seam.get(e) == Some(&true);
             let face = shaped.edges.faces[e][0];
             let is_locked = is_quads && face != NONE && locked.contains(&mesh.part[face as usize]);
+            if is_dense && !is_seam {
+                continue;
+            }
             let (width, color) = match (is_seam, is_locked) {
                 (true, _) => (2.5, tokens::WARN),
                 (_, true) => (1.2, held),
@@ -419,7 +426,7 @@ impl App {
         let Some(d) = self.doc.as_ref().filter(|_| self.workspace == Workspace::Retopo) else { return };
         let retopo = &d.store.get().retopo;
         let mirrors = mirrors(retopo, d.loaded.main());
-        for item in retopo.steps.iter().filter(|s| s.on) {
+        for item in retopo.now().filter(|s| s.on) {
             let is_chosen = self.chosen.step == Some(item.id);
             let (points, width) = match &*item.step {
                 Step::Guide { line, .. } => (line, 3.0),
@@ -645,7 +652,8 @@ impl App {
         let mut y = body.min.y + 10.0;
         for tool in Tool::all(self.workspace) {
             let rect = Rect::from_min_size(pos2(body.min.x + 10.0, y), vec2(tokens::TOOL, tokens::TOOL));
-            if tool_button(ui, rect, tool.icon(), &tip(tool.code(), tool.key()), self.now_tool() == *tool).clicked() {
+            let (on, can) = (self.now_tool() == *tool, self.can_use(*tool));
+            if tool_button(ui, rect, tool.icon(), &tip(tool.code(), tool.key()), on, can).clicked() {
                 self.tool[self.workspace as usize] = *tool;
                 self.hover = Hover::default();
             }

@@ -7,7 +7,7 @@ use app_labels::{label, of};
 use app_project::Project;
 use app_retopo::steps::Step;
 use app_ui_kit::tokens::{self, Type};
-use app_ui_kit::{Row, Spec, heading, icon_button_at, line, list_row, note_line, text, toggle, value};
+use app_ui_kit::{Row, Spec, button, heading, icon_button_at, line, list_row, note_line, text, toggle, value};
 use egui::{Align2, Rect, Ui, pos2, vec2};
 use std::sync::Arc;
 
@@ -17,6 +17,16 @@ pub fn ends<const N: usize>(row: Rect) -> [Rect; N] {
         let mid = pos2(row.max.x - 14.0 - i as f32 * 24.0, row.center().y);
         Rect::from_center_size(mid, vec2(22.0, 22.0))
     })
+}
+
+/// A button under the values.
+fn in_line(ui: &mut Ui, icon: &str, code: &str) -> bool {
+    ui.add_space(12.0);
+    let r = ui.horizontal(|ui| {
+        ui.add_space(tokens::SPACE_2);
+        button(ui, Some(icon), label(code), true)
+    });
+    r.inner.clicked()
 }
 
 impl App {
@@ -36,7 +46,7 @@ impl App {
             return;
         }
         scroll(ui, "retopo side", |ui| {
-            if let Some(step) = self.chosen.step.filter(|id| project.retopo.steps.iter().any(|s| s.id == *id)) {
+            if let Some(step) = self.chosen.step.filter(|id| project.retopo.now().any(|s| s.id == *id)) {
                 self.step_values(ui, project, step);
             } else if let Some(part) = self.chosen.part {
                 self.part_values(ui, project, part);
@@ -52,10 +62,14 @@ impl App {
             return;
         }
         let is_on = self.chosen.step.is_none() && self.chosen.part.is_none() && self.chosen.form.is_none();
-        let row = Row { icon: Some("grid"), words: label("retopo.automatic"), on: is_on, tall: 40.0, ..Row::default() };
+        let head = if project.retopo.keep { "retopo.own" } else { "retopo.automatic" };
+        let row = Row { icon: Some("grid"), words: label(head), on: is_on, tall: 40.0, ..Row::default() };
         let r = list_row(ui, "automatic", &row);
         if r.clicked() {
             self.choose_shape(None, None, None);
+        }
+        if project.retopo.keep {
+            return;
         }
         let words = project.retopo.settings.quads.to_string();
         let at = r.rect.right_center() - vec2(tokens::SPACE_2, 0.0);
@@ -63,12 +77,12 @@ impl App {
     }
 
     fn step_list(&mut self, ui: &mut Ui, project: &Project) {
-        if project.retopo.steps.is_empty() {
+        if project.retopo.now().next().is_none() {
             return;
         }
         line(ui, label("retopo.steps"));
         let idle = self.doc.as_ref().and_then(|d| d.shaped.as_ref()).map(|s| s.idle.clone()).unwrap_or_default();
-        for item in &project.retopo.steps {
+        for item in project.retopo.now() {
             let words = of("step", item.step.code());
             let icon = match &*item.step {
                 Step::Guide { .. } => "guide",
@@ -179,12 +193,20 @@ impl App {
             self.numbers(ui);
             return;
         }
+        if project.retopo.keep {
+            heading(ui, label("retopo.own"));
+            self.numbers(ui);
+            ui.add_space(10.0);
+            heading(ui, label("retopo.automatic"));
+            self.quad_count(ui, project);
+            if in_line(ui, "grid", "action.make_quads") {
+                self.use_own(false);
+            }
+            return;
+        }
         heading(ui, label("retopo.automatic"));
         let (s, start) = (&project.retopo.settings, app_project::Retopo::default().settings);
-        let mut quads = s.quads as f32;
-        let did =
-            value(ui, label("retopo.quads"), &mut quads, Spec::whole(100.0, 50_000.0, start.quads as f32).curved());
-        self.apply(did, "retopo.quads", |p| p.retopo.settings.quads = quads as u32);
+        self.quad_count(ui, project);
         let mut sharp = s.sharp;
         let did = value(ui, label("retopo.sharp"), &mut sharp, Spec::whole(5.0, 90.0, start.sharp).unit("\u{b0}"));
         self.apply(did, "retopo.sharp", |p| p.retopo.settings.sharp = sharp);
@@ -194,10 +216,23 @@ impl App {
         let mut detail = s.detail;
         let did = value(ui, label("retopo.detail"), &mut detail, Spec::part(start.detail));
         self.apply(did, "retopo.detail", |p| p.retopo.settings.detail = detail);
-        if toggle(ui, label("retopo.keep"), project.retopo.keep) {
-            self.edit("retopo.keep", |p| p.retopo.keep = !p.retopo.keep);
-        }
         self.numbers(ui);
+        if in_line(ui, "cube", "action.use_own") {
+            self.use_own(true);
+        }
+    }
+
+    fn quad_count(&mut self, ui: &mut Ui, project: &Project) {
+        let start = app_project::Retopo::default().settings.quads as f32;
+        let mut quads = project.retopo.settings.quads as f32;
+        let did = value(ui, label("retopo.quads"), &mut quads, Spec::whole(100.0, 50_000.0, start).curved());
+        self.apply(did, "retopo.quads", |p| p.retopo.settings.quads = quads as u32);
+    }
+
+    /// The mesh the model came with, or new quads over it. What he has done to one of them is there when he comes back.
+    fn use_own(&mut self, on: bool) {
+        self.edit(if on { "action.use_own" } else { "action.make_quads" }, |p| p.retopo.keep = on);
+        self.choose_shape(None, None, None);
     }
 
     /// No model was opened: what is or will be here is text and shapes, which have quads of their own.

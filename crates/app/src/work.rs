@@ -212,6 +212,8 @@ fn fresh(post: &Post, source: Source, forms: Vec<Form>) {
     if let Some(size) = std::env::var("FORM_MAP").ok().and_then(|s| s.parse().ok()) {
         (project.bake.size, project.bake.rays) = (size, 16);
     }
+    // What he opens stays as it is until he asks for new quads.
+    project.retopo.keep = !source.parts.is_empty();
     let loaded = Arc::new(load(source, &project.forms));
     post.send(News::Opened { project: Box::new(project), loaded, path: None, restored: None });
 }
@@ -252,7 +254,12 @@ struct Memory {
     loaded: Option<Arc<Loaded>>,
     parts: Vec<Vec<(Laying, Option<Arc<QuadMesh>>)>>,
     forms: FormMemory,
+    /// The mesh from the file has been shown.
+    is_own_seen: bool,
 }
+
+/// More faces than this take so long to lay flat that the model is shown before it is done.
+const MANY: usize = 40_000;
 
 fn work(wish: &(Mutex<Option<Wish>>, Condvar), post: &Post) {
     let (slot, bell) = wish;
@@ -279,7 +286,7 @@ fn shape(memory: &mut Memory, wish: Wish, post: &Post, is_old: &(dyn Fn() -> boo
     let Wish { loaded, project, quick } = wish;
     if memory.loaded.as_ref().is_none_or(|l| !Arc::ptr_eq(&l.base.source, &loaded.base.source)) {
         let forms = std::mem::take(&mut memory.forms);
-        *memory = Memory { loaded: None, parts: vec![Vec::new(); loaded.pieces.len()], forms };
+        *memory = Memory { parts: vec![Vec::new(); loaded.pieces.len()], forms, ..Memory::default() };
     }
     // Text and shapes first: they are part of what the quads lie on.
     let known = [Some(&loaded), memory.loaded.as_ref()].into_iter().flatten().find(|l| l.forms == project.forms);
@@ -333,13 +340,21 @@ fn shape(memory: &mut Memory, wish: Wish, post: &Post, is_old: &(dyn Fn() -> boo
         }
     }
     let steps: Vec<app_retopo::Step> =
-        project.retopo.steps.iter().filter(|s| s.on && s.step.is_before()).map(|s| (*s.step).clone()).collect();
+        project.retopo.now().filter(|s| s.on && s.step.is_before()).map(|s| (*s.step).clone()).collect();
     let first = loaded.pieces.len() as u32;
     let tell = |done, of| post.send(News::Laid(done, of));
     let laid = memory.forms.lay(&loaded.forms, &loaded.form_parts, &steps, first, is_old, &tell)?;
     failed.extend(laid.iter().enumerate().filter(|(_, m)| m.is_none()).map(|(i, _)| first + i as u32));
     let forms: Vec<QuadMesh> = laid.into_iter().flatten().collect();
     let shape = Shape::put_together(&project.retopo, loaded.main(), &parts, &forms, &loaded.tree);
+    let is_first = project.retopo.keep && !std::mem::replace(&mut memory.is_own_seen, project.retopo.keep);
+    if is_first && !quick && shape.mesh.faces.len() > MANY {
+        let surface = Surface::quick(shape.mesh.clone(), &project);
+        let (idle, failed) = (shape.idle.clone(), failed.clone());
+        let soon = finish(project.clone(), loaded.clone(), true, surface, idle, failed);
+        post.send(News::Shaped(Box::new(soon)));
+        post.send(News::Laid(0, 1));
+    }
     let surface = if quick {
         Surface::quick(shape.mesh, &project)
     } else {

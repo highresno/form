@@ -23,6 +23,9 @@ pub struct Source {
     /// The UV map the file had, if it had one, corner by corner.
     pub uvs: Option<Vec<[Vec2; 3]>>,
     pub parts: Vec<Part>,
+    /// Whether a triangle and the next one were a quad in the file, a b c and then a c d. Empty: it did not say.
+    #[serde(default)]
+    pub quads: Vec<bool>,
 }
 
 pub fn triangle_normal([a, b, c]: [Vec3; 3]) -> Vec3 {
@@ -36,6 +39,7 @@ pub(crate) struct Raw {
     pub triangles: Vec<[u32; 3]>,
     pub normals: Vec<[Vec3; 3]>,
     pub uvs: Vec<[Vec2; 3]>,
+    pub quads: Vec<bool>,
     /// The name of the object a triangle came from.
     pub objects: Vec<(String, u32)>,
 }
@@ -90,7 +94,25 @@ impl Source {
         let mut one = keep.iter();
         normals.retain(|_| one.next() == Some(&true));
         let parts = vec![Part { name: name.to_owned(), first: 0, count: triangles.len() as u32 }];
-        Self { name: name.to_owned(), points, triangles, normals, uvs: None, parts }
+        Self { name: name.to_owned(), points, triangles, normals, uvs: None, parts, quads: Vec::new() }
+    }
+
+    /// Which triangles begin a quad. Files with only triangles still have them in pairs, as exporters cut quads.
+    pub fn quad_starts(&self) -> Vec<bool> {
+        if self.quads.len() == self.triangles.len() {
+            return self.quads.clone();
+        }
+        let mut out = vec![false; self.triangles.len()];
+        for part in &self.parts {
+            let (mut i, end) = (part.first as usize, (part.first + part.count) as usize);
+            while i + 1 < end {
+                let ([a, b, c], [x, y, d]) = (self.triangles[i], self.triangles[i + 1]);
+                let n = |t: usize| triangle_normal(self.corners(t));
+                out[i] = x == a && y == c && d != b && n(i).dot(n(i + 1)) > 0.95;
+                i += if out[i] { 2 } else { 1 };
+            }
+        }
+        out
     }
 
     /// Another one beside this one. A flat map that not both have goes away.
@@ -103,6 +125,10 @@ impl Source {
             }
             _ => None,
         };
+        if !self.quads.is_empty() || !other.quads.is_empty() {
+            self.quads = self.quad_starts();
+            self.quads.extend(other.quad_starts());
+        }
         self.points.extend_from_slice(&other.points);
         self.triangles.extend(other.triangles.iter().map(|t| t.map(|i| i + first)));
         self.normals.extend_from_slice(&other.normals);
@@ -188,7 +214,13 @@ impl Source {
             smooth_normals(&points, &triangles, 35.0)
         };
         let uvs = (raw.uvs.len() == raw.triangles.len()).then(|| order.iter().map(|&i| raw.uvs[i]).collect());
-        Self { name: name.to_owned(), points, triangles, normals, uvs, parts }
+        let mut quads = Vec::new();
+        if raw.quads.len() == raw.triangles.len() {
+            // Both halves must still be there, one right after the other.
+            let is_whole = |k: usize| raw.quads[order[k]] && order.get(k + 1) == Some(&(order[k] + 1));
+            quads = (0..order.len()).map(is_whole).collect();
+        }
+        Self { name: name.to_owned(), points, triangles, normals, uvs, parts, quads }
     }
 }
 

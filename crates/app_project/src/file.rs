@@ -43,10 +43,38 @@ struct Head {
     points: usize,
     triangles: usize,
     has_uv: bool,
+    /// How many triangles in a row do not begin a quad of the file, then how many pairs do, and so on.
+    #[serde(default)]
+    quads: Vec<u32>,
 }
 
 /// 2: masks are painted with greys and lie apart from the content.
 const FORMAT: u32 = 2;
+
+fn in_rows(quads: &[bool]) -> Vec<u32> {
+    let (mut rows, mut i) = (Vec::new(), 0);
+    while i < quads.len() {
+        let is_quad = quads[i];
+        if is_quad != (rows.len() % 2 == 1) {
+            rows.push(0);
+        }
+        let mut n = 0;
+        while i < quads.len() && quads[i] == is_quad {
+            (n, i) = (n + 1, i + if is_quad { 2 } else { 1 });
+        }
+        rows.push(n);
+    }
+    rows
+}
+
+fn from_rows(rows: &[u32], triangles: usize) -> Vec<bool> {
+    let mut quads = Vec::new();
+    for (k, &n) in rows.iter().enumerate() {
+        let n = (n as usize).min(triangles);
+        if k % 2 == 1 { quads.extend([true, false].repeat(n)) } else { quads.extend(vec![false; n]) }
+    }
+    if quads.len() == triangles { quads } else { Vec::new() }
+}
 
 pub fn save(path: &Path, project: &Project, model: &Model) -> Result<(), FileError> {
     let s = &model.source;
@@ -58,6 +86,7 @@ pub fn save(path: &Path, project: &Project, model: &Model) -> Result<(), FileErr
         points: s.points.len(),
         triangles: s.triangles.len(),
         has_uv: s.uvs.is_some(),
+        quads: in_rows(&s.quads),
     };
     let head = serde_json::to_vec(&head).map_err(|e| FileError::Io(e.into()))?;
     let mut out = Vec::with_capacity(head.len() + s.points.len() * 12 + s.triangles.len() * 50 + 16);
@@ -111,7 +140,15 @@ pub fn open(path: &Path) -> Result<(Project, Model), FileError> {
     let normals = (0..head.triangles).map(|_| [v3(), v3(), v3()]).collect();
     let mut v2 = || Vec2::new(number(), number());
     let uvs = head.has_uv.then(|| (0..head.triangles).map(|_| [v2(), v2(), v2()]).collect());
-    let source = Source { name: head.name, points, triangles, normals, uvs, parts: head.parts };
+    let source = Source {
+        name: head.name,
+        points,
+        triangles,
+        normals,
+        uvs,
+        parts: head.parts,
+        quads: from_rows(&head.quads, head.triangles),
+    };
     Ok((head.project, Model::new(source)))
 }
 

@@ -58,8 +58,7 @@ impl Laying {
         (0..pieces.len())
             .filter(|i| !retopo.locked.contains_key(&(*i as u32)))
             .map(|i| {
-                let steps =
-                    retopo.steps.iter().filter(|s| s.on && s.step.is_before()).map(|s| s.step.clone()).collect();
+                let steps = retopo.now().filter(|s| s.on && s.step.is_before()).map(|s| s.step.clone()).collect();
                 let settings = app_retopo::Settings { quads: shares[i], ..retopo.settings.clone() };
                 Self { part: i as u32, settings, steps, mirrors: mirrors.clone(), twin: twin(i) }
             })
@@ -126,14 +125,10 @@ impl Shape {
         forms: &[QuadMesh],
         ground: &Bvh,
     ) -> Self {
-        if retopo.keep {
-            let mut mesh = as_it_is(&model.source);
-            forms.iter().for_each(|f| mesh.append(f));
-            return Self { mesh, idle: vec![] };
-        }
-        let mut free = QuadMesh::default();
+        let mut free = if retopo.keep { as_it_is(&model.source) } else { QuadMesh::default() };
         for (i, part) in parts.iter().enumerate() {
             if let Some(part) = part
+                && !retopo.keep
                 && !retopo.locked.contains_key(&(i as u32))
             {
                 free.append(part);
@@ -142,7 +137,7 @@ impl Shape {
         forms.iter().for_each(|f| free.append(f));
         let mut idle = Vec::new();
         let mirrors = mirrors(retopo, model);
-        for item in retopo.steps.iter().filter(|s| s.on && !s.step.is_before()) {
+        for item in retopo.now().filter(|s| s.on && !s.step.is_before()) {
             let mut all = vec![(*item.step).clone()];
             for &(axis, at) in &mirrors {
                 let more: Vec<Step> = all.iter().map(|s| s.mirrored(axis, at)).collect();
@@ -165,7 +160,7 @@ impl Shape {
             }
         }
         let mut mesh = free;
-        for part in retopo.locked.values() {
+        for part in retopo.locked.values().filter(|_| !retopo.keep) {
             mesh.append(part);
         }
         Self { mesh, idle }
@@ -187,31 +182,17 @@ fn goes_through(mesh: &QuadMesh, mirrored: &Step, first: &Step) -> bool {
     a.distance(*at).min(b.distance(*at)) < a.distance(b) * 0.05
 }
 
-/// The triangles of the model as faces, two that made a flat quad put back together.
+/// The triangles of the model as faces, two that made a quad put back together.
 fn as_it_is(source: &Source) -> QuadMesh {
     let mut mesh = QuadMesh { points: source.points.clone(), ..QuadMesh::default() };
+    let starts = source.quad_starts();
     let mut i = 0;
     while i < source.triangles.len() {
-        let part = source.part_of(i as u32) as u32;
         let [a, b, c] = source.triangles[i];
-        let next = source.triangles.get(i + 1).filter(|_| source.part_of(i as u32 + 1) as u32 == part);
-        // As exporters cut quads: a b c, then a c d.
-        if let Some(&[x, y, d]) = next
-            && x == a
-            && y == c
-            && d != b
-        {
-            let n = |t: usize| app_mesh::triangle_normal(source.corners(t));
-            if n(i).dot(n(i + 1)) > 0.95 {
-                mesh.faces.push([a, b, c, d]);
-                mesh.part.push(part);
-                i += 2;
-                continue;
-            }
-        }
-        mesh.faces.push([a, b, c, NONE]);
-        mesh.part.push(part);
-        i += 1;
+        let next = source.triangles.get(i + 1).filter(|n| starts[i] && n[0] == a && n[1] == c);
+        mesh.faces.push([a, b, c, next.map_or(NONE, |n| n[2])]);
+        mesh.part.push(source.part_of(i as u32) as u32);
+        i += if next.is_some() { 2 } else { 1 };
     }
     mesh
 }
@@ -236,9 +217,12 @@ fn sides_of(mesh: &QuadMesh, fronts: &[Option<Vec3>]) -> Vec<u8> {
 impl Surface {
     /// `fronts`: for parts that are text or shapes, which way their front looks.
     pub fn new(mesh: QuadMesh, project: &Project, source: Option<&Source>, fronts: &[Option<Vec3>]) -> Self {
-        let given = source.filter(|s| project.retopo.keep && s.uvs.is_some() && project.uv.marks.is_empty());
+        let given = source.filter(|_| project.retopo.keep && !project.uv.anew && project.uv.marks.is_empty());
         let unwrap = match given.and_then(|s| given_map(&mesh, s)) {
-            Some(u) => u,
+            Some(mut u) => {
+                u.place(&mesh, &project.uv.places);
+                u
+            }
             None => app_uv::unwrap_sides(&mesh, &project.uv, &sides_of(&mesh, fronts)),
         };
         Self::with(mesh, unwrap, project.uv.angle)
@@ -290,6 +274,10 @@ impl Surface {
 /// The map the file came with.
 fn given_map(mesh: &QuadMesh, source: &Source) -> Option<Unwrap> {
     let uvs = source.uvs.as_ref()?;
+    // A loop he has put in, or text beside the model, has no place in the map of the file.
+    if mesh.faces != as_it_is(source).faces {
+        return None;
+    }
     let mut at = Vec::with_capacity(mesh.faces.len());
     let mut t = 0;
     for face in &mesh.faces {
@@ -302,8 +290,12 @@ fn given_map(mesh: &QuadMesh, source: &Source) -> Option<Unwrap> {
             t += 2;
         }
     }
-    let is_inside = at.iter().flatten().all(|p| p.min_element() > -0.01 && p.max_element() < 1.01);
-    is_inside.then(|| Unwrap::given(mesh, at))
+    let mut map = Unwrap::given(mesh, at);
+    let was_moved = map.bring_inside(mesh);
+    let is_inside = map.islands.iter().all(|i| i.low.min_element() > -0.01 && i.high.max_element() < 1.01);
+    // Several squares laid on one would show what is painted in several places. And some files have only zeros.
+    let is_good = is_inside && map.covers(mesh) > 0.001 && !(was_moved && map.overlaps(mesh));
+    is_good.then_some(map)
 }
 
 /// Smooth, but not over edges that turn more than `angle` degrees: the map is cut there too.

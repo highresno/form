@@ -95,7 +95,7 @@ fn main() {
         let shape = Shape::put_together(&project.retopo, model, &parts, &[], &tree);
         engine.set_model(model, &tree);
         engine.set_surface(&Surface::new(shape.mesh, &project, Some(&model.source), &[]));
-        engine.start_baking(&project.bake);
+        engine.start_baking(&project.bake, true);
         while engine.bake_more(Duration::from_millis(500)).is_some_and(|d| d < 1.0) {}
         for close in [false, true] {
             if close && on_block {

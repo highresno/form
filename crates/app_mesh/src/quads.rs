@@ -75,7 +75,8 @@ impl QuadMesh {
         out
     }
 
-    /// Two triangles for a quad, cut where it bends the least, with the face each came from.
+    /// Two triangles for a quad, cut where it bends the least, with the face each came from. They always lie as
+    /// `Source::quads` wants them.
     pub fn triangles(&self) -> (Vec<[u32; 3]>, Vec<u32>) {
         let (mut out, mut from) = (Vec::with_capacity(self.faces.len() * 2), Vec::with_capacity(self.faces.len() * 2));
         for (f, &[a, b, c, d]) in self.faces.iter().enumerate() {
@@ -89,7 +90,7 @@ impl QuadMesh {
                 let n = |a, b, c| (at(b) - at(a)).cross(at(c) - at(a)).normalize_or_zero();
                 n(a, b, c).dot(n(d, e, f))
             };
-            let (one, two) = ([[a, b, c], [a, c, d]], [[a, b, d], [b, c, d]]);
+            let (one, two) = ([[a, b, c], [a, c, d]], [[b, c, d], [b, d, a]]);
             out.extend(if bend(one[0], one[1]) >= bend(two[0], two[1]) - 1e-4 { one } else { two });
             from.extend([f as u32; 2]);
         }

@@ -7,6 +7,8 @@ use std::path::PathBuf;
 #[serde(default)]
 pub struct Settings {
     pub recent: Vec<PathBuf>,
+    /// The one he was in last: a model opens there.
+    pub workspace: usize,
     /// The brush: size as part of the model, hardness, flow, grain.
     pub brush: [f32; 4],
     /// The picture the brush stamps. None: a round one.
@@ -42,6 +44,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             recent: Vec::new(),
+            workspace: 0,
             brush: [0.05, 0.6, 1.0, 0.0],
             tip: None,
             color: [0.93, 0.92, 0.88],

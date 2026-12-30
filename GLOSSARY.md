@@ -5,7 +5,8 @@
 | Text and shapes, form | an outline with depth and bevel that can always be changed | `app_project::Form`, `panels/forms.rs` |
 | Sheet | one flat outline with its holes: a letter, a star | `app_outline::Sheet` |
 | Source | the model as it was opened, and the text and shapes beside it | `app_mesh` |
-| Quads | the new mesh | `QuadMesh` |
+| Quads | the mesh that is unwrapped and painted: new, or from the file | `QuadMesh` |
+| Mesh from file | the model used just as it came | `Retopo::keep`, `shape.rs` |
 | Step | one change on top of the automatic quads | `app_retopo::Step` |
 | Odd point | where not four quads meet | `field.rs` |
 | Island, seam | a piece of the flat map, and a cut | `app_uv` |

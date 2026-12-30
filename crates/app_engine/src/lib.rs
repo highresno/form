@@ -95,6 +95,10 @@ pub struct Maps {
     pub place: Tex,
     seeds: Tex,
     pixel: f32,
+    /// The light is there too, not only the shape.
+    is_full: bool,
+    /// What they were baked with.
+    settings: Bake,
 }
 
 struct Passes {
@@ -364,17 +368,47 @@ impl Engine {
         self.maps.is_some()
     }
 
-    pub fn start_baking(&mut self, settings: &Bake) {
-        self.baking = bake::Baking::new(self, settings);
+    /// The maps have shade, edges and thickness too.
+    pub fn has_light(&self) -> bool {
+        self.maps.as_ref().is_some_and(|m| m.is_full)
+    }
+
+    /// `full`: with shade, edges and thickness, which take most of the time. Painting itself needs none of them.
+    pub fn start_baking(&mut self, settings: &Bake, full: bool) {
+        match &mut self.baking {
+            // The same is on its way: it only goes on for longer.
+            Some(b) if b.settings == *settings => b.full |= full,
+            _ => self.baking = bake::Baking::new(self, settings, full),
+        }
     }
 
     /// Works for about `time` and says how far it has come. None: nothing is being baked.
     pub fn bake_more(&mut self, time: std::time::Duration) -> Option<f32> {
         let mut baking = self.baking.take()?;
         if let Some(maps) = baking.more(self, time) {
-            self.maps = Some(maps);
-            self.forget_painted();
-            return Some(1.0);
+            // The same place in every pixel: what is painted there still fits, and so does the stroke he is making.
+            let shape = |s: &Bake| {
+                let start = Bake::default();
+                Bake { shade: start.shade, edge: start.edge, rays: start.rays, ..s.clone() }
+            };
+            let fits = self.maps.as_ref().is_some_and(|old| shape(&old.settings) == shape(&maps.settings));
+            let is_done = maps.is_full || !baking.full;
+            // What is there has the shape already, and perhaps more.
+            if is_done || !fits {
+                self.maps = Some(maps);
+            }
+            if !is_done {
+                self.baking = Some(baking);
+            }
+            match (fits, is_done) {
+                (false, _) => self.forget_painted(),
+                (true, true) => self.stack.forget(),
+                (true, false) => {}
+            }
+            if is_done {
+                return Some(1.0);
+            }
+            return self.baking.as_ref().map(bake::Baking::done);
         }
         let done = baking.done();
         self.baking = Some(baking);

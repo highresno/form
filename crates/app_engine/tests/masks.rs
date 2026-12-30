@@ -31,7 +31,7 @@ fn bench() -> Option<Bench> {
     let shape = Shape::put_together(&project.retopo, &model, &parts, &[], &tree);
     engine.set_model(&model, &tree);
     engine.set_surface(&Surface::new(shape.mesh, &project, Some(&model.source), &[]));
-    engine.start_baking(&project.bake);
+    engine.start_baking(&project.bake, true);
     while engine.bake_more(Duration::from_secs(1)).is_some_and(|d| d < 1.0) {}
     project.add_layers(vec![Layer { color: [1.0, 0.0, 0.0], ..Layer::default() }], None);
     let mut bench = Bench { engine, project, model, used: 1.0 };
@@ -317,4 +317,27 @@ fn a_smart_mask_reads_what_the_layers_below_build() {
     println!("{bare} {read} {off}");
     assert!(read > bare + 0.002, "its edges are worn too");
     assert!((off - bare).abs() < 0.001, "turned off it only reads the model");
+}
+
+#[test]
+fn painting_begins_without_shade_and_keeps_its_strokes_when_shade_comes() {
+    let Some(mut b) = bench() else { return };
+    let bake = |b: &mut Bench, full: bool| {
+        b.engine.start_baking(&b.project.bake, full);
+        while b.engine.bake_more(Duration::from_secs(1)).is_some_and(|d| d < 1.0) {}
+    };
+    bake(&mut b, false);
+    assert!(b.engine.has_maps() && !b.engine.has_light());
+    let shade = |b: &mut Bench| {
+        let all = b.engine.read_baked(app_engine::Channel::Shade).unwrap();
+        all.as_chunks::<4>().0.iter().map(|p| f32::from(p[0])).sum::<f32>() / (all.len() / 4) as f32
+    };
+    let plain = shade(&mut b);
+    let black = b.stroke(0.0, 0.3);
+    b.master().strokes.push(black);
+    let before = b.red();
+    assert!(before < 0.98, "it can be painted: {before}");
+    bake(&mut b, true);
+    assert!(b.engine.has_light() && shade(&mut b) < plain, "now something lies in the shade");
+    assert!((b.red() - before).abs() < 0.005, "and the stroke is where it was");
 }

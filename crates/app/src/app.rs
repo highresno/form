@@ -27,6 +27,10 @@ pub enum Workspace {
 impl Workspace {
     pub const ALL: [Self; 4] = [Self::Retopo, Self::Uv, Self::Bake, Self::Paint];
 
+    pub fn of(number: usize) -> Self {
+        Self::ALL.get(number).copied().unwrap_or(Self::Retopo)
+    }
+
     pub fn code(self) -> &'static str {
         match self {
             Self::Retopo => "workspace.retopo",
@@ -55,8 +59,8 @@ pub struct Doc {
     asked: Option<(Arc<Project>, bool)>,
     /// Counts new surfaces.
     pub surface_number: u64,
-    /// The settings the maps were baked with, or are being baked with.
-    baked: Option<app_project::Bake>,
+    /// The settings the maps were baked with, or are being baked with, and whether shade and edges are among them.
+    baked: Option<(app_project::Bake, bool)>,
 }
 
 impl Doc {
@@ -230,7 +234,7 @@ impl App {
             news,
             post,
             doc: None,
-            workspace: Workspace::Retopo,
+            workspace: Workspace::of(settings.workspace),
             tool: [Tool::Select, Tool::Seam, Tool::Select, Tool::Brush],
             chosen: Chosen::default(),
             show: Show::Quads,
@@ -374,6 +378,10 @@ impl App {
         self.hold = Hold::None;
         self.hover = Hover::default();
         self.workspace = workspace;
+        if self.settings.workspace != workspace as usize {
+            self.settings.workspace = workspace as usize;
+            self.settings.write();
+        }
     }
 
     // ---- files ----
@@ -489,7 +497,6 @@ impl App {
                 self.camera.frame(loaded.model.source.bounds());
                 self.camera.now = self.camera.end();
                 self.chosen = Chosen { layer: project.layers.last().map(|l| l.id), ..Chosen::default() };
-                self.workspace = Workspace::Retopo;
                 self.doc = Some(Doc {
                     store: Store::new(*project),
                     loaded,
@@ -591,7 +598,19 @@ impl App {
         self.is_shaped()
             && self.engine.has_maps()
             && self.baking.is_none()
-            && self.doc.as_ref().is_some_and(|d| d.baked.as_ref() == Some(&d.store.get().bake))
+            && self.doc.as_ref().is_some_and(|d| d.baked.as_ref() == Some(&(d.store.get().bake.clone(), true)))
+    }
+
+    /// Which maps what he sees needs: none, only the shape, or shade and edges too. The rest waits until it is needed.
+    fn wants_maps(&self, project: &Project) -> Option<bool> {
+        match self.workspace {
+            Workspace::Bake => Some(true),
+            Workspace::Paint => {
+                let sees_light = matches!(self.channel, Some(Channel::Shade | Channel::Edges | Channel::Thickness));
+                Some(sees_light || project.reads_light())
+            }
+            _ => None,
+        }
     }
 
     fn keep_up(&mut self) {
@@ -606,12 +625,14 @@ impl App {
             d.asked = Some((now.clone(), quick));
             self.shaper.ask(d.loaded.clone(), now.clone(), quick);
         }
-        let wants_maps = matches!(self.workspace, Workspace::Bake | Workspace::Paint);
+        let wants = self.wants_maps(&now);
         let is_shaped = self.is_shaped();
         let Some(d) = &mut self.doc else { return };
-        if wants_maps && is_shaped && !d.store.is_dragging() && d.baked.as_ref() != Some(&now.bake) {
-            d.baked = Some(now.bake.clone());
-            self.engine.start_baking(&now.bake);
+        // More than he needs is as good.
+        let has = |full: bool| d.baked.as_ref().is_some_and(|(b, is_full)| *b == now.bake && *is_full >= full);
+        if let Some(full) = wants.filter(|full| is_shaped && !d.store.is_dragging() && !has(*full)) {
+            d.baked = Some((now.bake.clone(), full));
+            self.engine.start_baking(&now.bake, full);
             self.baking = Some(0.0);
         }
         if self.baking.is_some() {
@@ -685,7 +706,9 @@ impl App {
         }
         let words = self.busy.map(|b| (label(b).to_owned(), None));
         let laying = self.laying.map(|p| (label("note.working").to_owned(), Some(p)));
-        let baking = self.baking.map(|p| (label("bake.working").to_owned(), Some(p)));
+        let is_full = self.doc.as_ref().and_then(|d| d.baked.as_ref()).is_some_and(|b| b.1);
+        let baking =
+            self.baking.map(|p| (label(if is_full { "bake.working" } else { "note.preparing" }).to_owned(), Some(p)));
         if let Some((words, part)) = words.or(laying).or(baking) {
             let words = part.map_or(words.clone(), |p| format!("{words} {:.0} %", p * 100.0));
             let rect = plate(ui, at, Align2::CENTER_BOTTOM, None, &words, tokens::TEXT_MUTED);
@@ -796,7 +819,13 @@ impl eframe::App for App {
 
 /// Whether both give the same quads and the same flat map.
 fn is_same_shape(a: &Project, b: &Project) -> bool {
-    a.retopo == b.retopo && a.forms == b.forms && a.uv == b.uv
+    let is_same_mesh = if a.retopo.keep && b.retopo.keep {
+        // What automatic quads would be like does not count while there are none.
+        a.retopo.mirror == b.retopo.mirror && a.retopo.now().eq(b.retopo.now())
+    } else {
+        a.retopo == b.retopo
+    };
+    is_same_mesh && a.forms == b.forms && a.uv == b.uv
 }
 
 /// A part of the window that draws nothing outside itself.

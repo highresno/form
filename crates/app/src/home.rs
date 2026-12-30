@@ -137,7 +137,7 @@ impl App {
     pub fn go_on(&mut self, kept: &Kept) {
         self.camera = crate::camera::Moving::at(kept.camera);
         self.chosen.layer = kept.layer;
-        self.workspace = Workspace::ALL.get(kept.workspace).copied().unwrap_or(Workspace::Retopo);
+        self.workspace = Workspace::of(kept.workspace);
     }
 
     /// What a new version may write to in another way than this one.

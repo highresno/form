@@ -94,7 +94,9 @@ fn obj(text: &str) -> Result<Raw, ImportError> {
                 all_coords &= corners.iter().all(|c| c.1.is_some());
                 all_normals &= corners.iter().all(|c| c.2.is_some());
                 let around: Vec<Vec3> = corners.iter().map(|c| raw.points[c.0]).collect();
-                for t in cut_polygon(&around) {
+                let cut = cut_polygon(&around);
+                raw.quads.extend((0..cut.len()).map(|i| corners.len() == 4 && i == 0));
+                for t in cut {
                     raw.triangles.push(t.map(|i| corners[i].0 as u32));
                     raw.uvs.push(t.map(|i| corners[i].1.map_or(Vec2::ZERO, |i| coords[i])));
                     raw.normals.push(t.map(|i| corners[i].2.map_or(Vec3::ZERO, |i| normals[i])));
@@ -129,6 +131,11 @@ fn cut_polygon(points: &[Vec3]) -> Vec<[usize; 3]> {
     if n == 3 {
         return vec![[0, 1, 2]];
     }
+    if n == 4
+        && let Some(two) = cut_quad([points[0], points[1], points[2], points[3]])
+    {
+        return two.to_vec();
+    }
     let normal: Vec3 = (0..n).map(|i| points[i].cross(points[(i + 1) % n])).sum();
     let mut left: Vec<usize> = (0..n).collect();
     let mut out = Vec::with_capacity(n - 2);
@@ -159,6 +166,16 @@ fn cut_polygon(points: &[Vec3]) -> Vec<[usize; 3]> {
     }
     out.push([left[0], left[1], left[2]]);
     out
+}
+
+/// Across the way it bends the least. None: it is not convex.
+fn cut_quad(p: [Vec3; 4]) -> Option<[[usize; 3]; 2]> {
+    let normal = (p[2] - p[0]).cross(p[3] - p[1]);
+    let n = |[a, b, c]: [usize; 3]| (p[b] - p[a]).cross(p[c] - p[a]);
+    let ways = [[[0, 1, 2], [0, 2, 3]], [[1, 2, 3], [1, 3, 0]]];
+    let good = |way: &[[usize; 3]; 2]| way.iter().all(|t| n(*t).dot(normal) > 0.0);
+    let flat = |way: &[[usize; 3]; 2]| n(way[0]).normalize_or_zero().dot(n(way[1]).normalize_or_zero());
+    ways.into_iter().filter(good).max_by(|a, b| (flat(a) + 1e-4).total_cmp(&flat(b)))
 }
 
 fn stl(bytes: &[u8]) -> Option<Raw> {

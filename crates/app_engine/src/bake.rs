@@ -15,6 +15,9 @@ pub struct Baking {
     place: Tex,
     /// First the shape, then the light.
     second: bool,
+    /// The light too. Without it painting can begin many times sooner.
+    pub full: bool,
+    pub settings: Bake,
     /// The next square, and how large it is now.
     at: [u32; 2],
     side: u32,
@@ -23,7 +26,7 @@ pub struct Baking {
 }
 
 impl Baking {
-    pub fn new(engine: &Engine, s: &Bake) -> Option<Self> {
+    pub fn new(engine: &Engine, s: &Bake, full: bool) -> Option<Self> {
         engine.skin.as_ref()?;
         let n = s.size.clamp(64, 8192);
         let by_part = f32::from(u8::from(s.by_part));
@@ -45,6 +48,8 @@ impl Baking {
             light: g.square(n, F::Rgba8Unorm),
             place: g.square(n, F::Rgba32Float),
             second: false,
+            full,
+            settings: s.clone(),
             at: [0, 0],
             side: 128.min(n),
             row: 128.min(n),
@@ -55,9 +60,14 @@ impl Baking {
     pub fn done(&self) -> f32 {
         // The light takes most of the time.
         let part = self.pixels as f32 / (self.size as f32 * self.size as f32);
-        if self.second { 0.15 + part * 0.84 } else { part * 0.15 }
+        match (self.full, self.second) {
+            (false, _) => part * 0.99,
+            (true, false) => part * 0.15,
+            (true, true) => 0.15 + part * 0.84,
+        }
     }
 
+    /// Gives maps twice when there is more to them than the shape: without the light first, so that he can begin.
     pub fn more(&mut self, engine: &Engine, time: Duration) -> Option<Maps> {
         let start = Instant::now();
         let (Some(ground), Some(skin)) = (&engine.ground, &engine.skin) else { return None };
@@ -100,19 +110,23 @@ impl Baking {
                 (self.side, self.row) = (next.clamp(16, 1024), next.clamp(16, 1024));
             }
             if self.at[1] >= self.size {
-                if self.second {
-                    return Some(self.finish(engine));
-                }
+                let maps = self.finish(engine, self.second);
                 (self.second, self.at, self.pixels, self.side, self.row) = (true, [0, 0], 0, 64, 64);
+                return Some(maps);
             }
         }
         None
     }
 
-    fn finish(&self, engine: &Engine) -> Maps {
+    fn finish(&self, engine: &Engine, is_full: bool) -> Maps {
         let (g, p, n) = (&engine.gpu, &engine.p, self.size);
         let pixel = engine.skin.as_ref().map_or(1.0, |s| s.pixel) / n as f32;
         let mut e = g.begin();
+        if !is_full {
+            // Nothing lies in the shade, no edge is worn, and all is as thick.
+            let plain = wgpu::Color { r: 1.0, g: 0.5, b: 0.5, a: 1.0 };
+            drop(target(&mut e, &[&self.light.view], Some(plain), None));
+        }
         let even = g.square(n, F::Rgba8Unorm);
         let mut seeds = [g.square(n, F::Rg16Uint), g.square(n, F::Rg16Uint)];
         let light = [0.0, pixel * 6.0, 0.0, 0.0];
@@ -159,7 +173,7 @@ impl Baking {
         three(&mut e, &p.fill, &[&normal.view, &light.view, &place.view], 0.0, &seeds[0]);
         g.end(e);
         let [seeds, _] = seeds;
-        Maps { size: n, normal, light, place, seeds, pixel }
+        Maps { size: n, normal, light, place, seeds, pixel, is_full, settings: self.settings.clone() }
     }
 }
 

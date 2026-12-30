@@ -38,19 +38,11 @@ impl App {
             .iter()
             .map(|w| ui.painter().layout_no_wrap((*w).to_owned(), Type::Strong.font(), tokens::TEXT).size().x + 24.0)
             .sum::<f32>()
-            + 3.0 * 18.0;
+            + 3.0 * tokens::SPACE_1;
         let place = Rect::from_center_size(rect.center(), vec2(wide + 8.0, rect.height()));
         let mut mid = lay(ui, place, egui::Layout::left_to_right(center));
-        mid.spacing_mut().item_spacing.x = 0.0;
-        let is_baked = self.is_baked();
         for (i, w) in Workspace::ALL.into_iter().enumerate() {
-            if i > 0 {
-                let (gap, _) = mid.allocate_exact_size(vec2(18.0, 20.0), Sense::hover());
-                icon(mid.painter(), "right", gap.center(), 12.0, tokens::EDGE);
-            }
-            // The maps are older than the quads.
-            let dot = w == Workspace::Bake && !is_baked && self.bakes > 0;
-            if tab(&mut mid, words[i], self.workspace == w, dot, ["Alt+1", "Alt+2", "Alt+3", "Alt+4"][i]).clicked() {
+            if tab(&mut mid, words[i], self.workspace == w, ["Alt+1", "Alt+2", "Alt+3", "Alt+4"][i]).clicked() {
                 self.go_to(w);
             }
         }

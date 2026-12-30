@@ -270,7 +270,8 @@ impl Shaped {
 
 impl App {
     pub fn now_tool(&self) -> Tool {
-        self.tool[self.workspace as usize]
+        let tool = self.tool[self.workspace as usize];
+        if self.can_use(tool) { tool } else { Tool::Select }
     }
 
     pub fn size(&self) -> f32 {
@@ -402,7 +403,7 @@ impl App {
                 .map(|p| egui::Rect::from_two_pos(p[0], p[1]).expand(1.0).distance_to_pos(at))
                 .fold(1e9, f32::min)
         };
-        let step = d.store.get().retopo.steps.iter().rev().find(|s| match &*s.step {
+        let step = d.store.get().retopo.now().rev().find(|s| match &*s.step {
             Step::Guide { line, .. } => far_from(line) < 7.0,
             Step::Density { path, .. } | Step::Relax { path, .. } => far_from(path) < 7.0,
             _ => false,
@@ -415,6 +416,12 @@ impl App {
         let part = self.under(eye, at).map(|p| d.loaded.model.source.part_of(p.2) as u32);
         let form = part.and_then(|p| d.loaded.form_of(p));
         self.choose_shape(None, part.filter(|_| form.is_none()), form);
+    }
+
+    /// Guides and density tell where automatic quads go. A mesh that is used as it is has no use for them.
+    pub fn can_use(&self, tool: Tool) -> bool {
+        let is_for_automatic = matches!(tool, Tool::Guide | Tool::Density);
+        !is_for_automatic || self.doc.as_ref().is_none_or(|d| !d.store.get().retopo.keep)
     }
 
     fn press_loop(&mut self) {

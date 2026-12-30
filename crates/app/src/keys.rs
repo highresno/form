@@ -120,7 +120,7 @@ impl App {
         self.island_keys(ui);
         self.layer_keys(ui);
         for (tool, m, key) in Tool::keys(self.workspace) {
-            if hit(*m, *key) {
+            if hit(*m, *key) && self.can_use(*tool) {
                 self.tool[self.workspace as usize] = *tool;
             }
         }

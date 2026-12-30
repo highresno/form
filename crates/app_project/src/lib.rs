@@ -37,6 +37,9 @@ pub struct StepItem {
     pub id: u64,
     pub on: bool,
     pub step: Arc<Step>,
+    /// Made on the mesh the model came with, not on automatic quads. It works on that one only.
+    #[serde(default)]
+    pub on_own: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -51,6 +54,13 @@ pub struct Retopo {
     pub locked: BTreeMap<u32, Arc<QuadMesh>>,
     /// The model as it came is used as it is.
     pub keep: bool,
+}
+
+impl Retopo {
+    /// The steps made on the mesh that is there now. The others wait until he goes back to theirs.
+    pub fn now(&self) -> impl DoubleEndedIterator<Item = &StepItem> {
+        self.steps.iter().filter(|s| s.on_own == self.keep)
+    }
 }
 
 impl Default for Retopo {
@@ -160,9 +170,14 @@ impl Project {
         }
     }
 
+    /// Something in the layers looks at edges, corners or shade.
+    pub fn reads_light(&self) -> bool {
+        self.layers.iter().flat_map(|l| &l.masks).any(|m| m.on && m.kind.reads_surface())
+    }
+
     pub fn add_step(&mut self, step: Step) -> u64 {
         let id = self.new_id();
-        self.retopo.steps.push(StepItem { id, on: true, step: Arc::new(step) });
+        self.retopo.steps.push(StepItem { id, on: true, step: Arc::new(step), on_own: self.retopo.keep });
         id
     }
 }

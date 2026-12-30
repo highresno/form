@@ -94,7 +94,7 @@ fn main() {
     println!("engine {:?}", time.elapsed());
     engine.set_model(&model, &tree);
     engine.set_surface(&surface);
-    engine.start_baking(&project.bake);
+    engine.start_baking(&project.bake, true);
     let start = Instant::now();
     while engine.bake_more(Duration::from_millis(500)).is_some_and(|d| d < 1.0) {}
     engine.gpu.wait();

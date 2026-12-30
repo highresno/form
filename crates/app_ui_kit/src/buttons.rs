@@ -34,11 +34,15 @@ pub fn icon_button_at(ui: &mut Ui, rect: Rect, name: &str, words: &str, on: bool
     tip(r, words)
 }
 
-/// A tool in the column over the picture.
-pub fn tool_button(ui: &mut Ui, rect: Rect, name: &str, words: &str, on: bool) -> Response {
-    let r = ui.interact(rect, ui.scope_id().with(("tool", name)), Sense::click());
-    let (fill, edge, ink) = look(&r, on, true, false);
-    let ink = if on || r.hovered() { ink } else { tokens::TEXT_MUTED };
+/// A tool in the column over the picture. It is grey when it has nothing to work on.
+pub fn tool_button(ui: &mut Ui, rect: Rect, name: &str, words: &str, on: bool, enabled: bool) -> Response {
+    let r = ui.interact(rect, ui.scope_id().with(("tool", name)), sense(enabled));
+    let (fill, edge, ink) = look(&r, on && enabled, enabled, false);
+    let ink = match enabled {
+        false => tokens::TEXT_MUTED.gamma_multiply(tokens::DISABLED),
+        true if on || r.hovered() => ink,
+        true => tokens::TEXT_MUTED,
+    };
     ui.painter().rect(rect, tokens::RADIUS, fill, Stroke::new(1.0, edge), StrokeKind::Inside);
     icon(ui.painter(), name, rect.center(), tokens::ICON_LARGE, ink);
     tip(r, words)
@@ -107,8 +111,8 @@ pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, all: &[(T, &str)], now: T) ->
     out
 }
 
-/// A workspace on the top bar. `dot`: something in it is out of date.
-pub fn tab(ui: &mut Ui, words: &str, on: bool, dot: bool, hint: &str) -> Response {
+/// A workspace on the top bar.
+pub fn tab(ui: &mut Ui, words: &str, on: bool, hint: &str) -> Response {
     let wide = ui.painter().layout_no_wrap(words.to_owned(), Type::Strong.font(), tokens::TEXT).size().x + 24.0;
     let (rect, r) = ui.allocate_exact_size(vec2(wide, tokens::CONTROL), Sense::click());
     if on {
@@ -122,9 +126,6 @@ pub fn tab(ui: &mut Ui, words: &str, on: bool, dot: bool, hint: &str) -> Respons
         tokens::TEXT_MUTED
     };
     text(ui.painter(), rect.center(), Align2::CENTER_CENTER, words, Type::Strong, ink, wide);
-    if dot {
-        ui.painter().circle_filled(pos2(rect.max.x - 5.0, rect.min.y + 7.0), 2.5, tokens::WARN);
-    }
     tip(r, hint)
 }
 

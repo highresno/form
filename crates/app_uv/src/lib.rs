@@ -41,11 +41,14 @@ pub struct Settings {
     pub margin: f32,
     pub marks: Vec<Mark>,
     pub places: Vec<Place>,
+    /// Not the map the file came with, but a new one.
+    #[serde(default)]
+    pub anew: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { angle: 66.0, stretch: 0.12, margin: 0.008, marks: Vec::new(), places: Vec::new() }
+        Self { angle: 66.0, stretch: 0.12, margin: 0.008, marks: Vec::new(), places: Vec::new(), anew: false }
     }
 }
 
@@ -66,6 +69,8 @@ pub struct Unwrap {
     /// How much of the square is used, and how much the map stretches, 0 to 1.
     pub used: f32,
     pub stretch: f32,
+    /// It came with the file.
+    pub is_given: bool,
 }
 
 pub fn unwrap(mesh: &QuadMesh, settings: &Settings) -> Unwrap {
@@ -82,10 +87,7 @@ pub fn unwrap_sides(mesh: &QuadMesh, settings: &Settings, side: &[u8]) -> Unwrap
         faces.iter().for_each(|&f| out.island_of[f as usize] = i as u32);
         out.islands.push(Island { faces, ..Island::default() });
     }
-    for place in &settings.places {
-        out.move_island(mesh, place);
-    }
-    out.measure(mesh);
+    out.place(mesh, &settings.places);
     out
 }
 
@@ -101,13 +103,52 @@ impl Unwrap {
             .map(|(ends, &[f, g])| g == NONE || ends.iter().any(|&v| corner(f, v).distance(corner(g, v)) > 1e-5))
             .collect();
         let charts = charts_of(mesh, &edges, &is_seam);
-        let mut out = Self { is_seam, island_of: vec![NONE; mesh.faces.len()], at, ..Self::default() };
+        let mut out = Self { is_seam, island_of: vec![NONE; mesh.faces.len()], at, is_given: true, ..Self::default() };
         for (i, faces) in charts.into_iter().enumerate() {
             faces.iter().for_each(|&f| out.island_of[f as usize] = i as u32);
             out.islands.push(Island { faces, ..Island::default() });
         }
         out.measure(mesh);
         out
+    }
+
+    /// Puts the islands where he has put them.
+    pub fn place(&mut self, mesh: &QuadMesh, places: &[Place]) {
+        for place in places {
+            self.move_island(mesh, place);
+        }
+        self.measure(mesh);
+    }
+
+    /// Islands that lie in another square go to the same place in the first one. True: some did.
+    pub fn bring_inside(&mut self, mesh: &QuadMesh) -> bool {
+        let mut any = false;
+        for island in &self.islands {
+            let by = -((island.low + island.high) / 2.0).floor();
+            // Right at the edge of the square it is inside already.
+            let is_in = island.low.min_element() > -0.01 && island.high.max_element() < 1.01;
+            if is_in || by == Vec2::ZERO || !by.is_finite() {
+                continue;
+            }
+            any = true;
+            for &f in &island.faces {
+                self.at[f as usize].iter_mut().for_each(|p| *p += by);
+            }
+        }
+        if any {
+            self.measure(mesh);
+        }
+        any
+    }
+
+    /// How much of the square the faces take together, whichever way they are turned.
+    pub fn covers(&self, mesh: &QuadMesh) -> f32 {
+        let area = |f: usize| {
+            let n = QuadMesh::corners(&mesh.faces[f]).len();
+            let c = &self.at[f][..n];
+            (0..n).map(|i| c[i].perp_dot(c[(i + 1) % n])).sum::<f32>().abs() / 2.0
+        };
+        (0..mesh.faces.len()).map(area).sum()
     }
 
     /// The island at a place on the model.
