@@ -88,7 +88,7 @@ impl App {
         let did = value(ui, label("uv.margin"), &mut margin, Spec::new(0.0, 0.05, start.margin).percent());
         self.apply(did, "uv.margin", |p| p.uv.margin = margin);
         let is_given = self.doc.as_ref().and_then(|d| d.shaped.as_ref()).is_some_and(|s| s.surface.unwrap.is_given);
-        let has_own = self.doc.as_ref().is_some_and(|d| d.loaded.base.source.uvs.is_some()) && project.retopo.keep;
+        let has_own = self.doc.as_ref().is_some_and(|d| d.loaded.low.uvs.is_some()) && project.retopo.keep;
         let is_new = project.uv.anew || !project.uv.marks.is_empty();
         // One that lies over itself or outside the square can not be used, and is not offered.
         if has_own && (is_given || is_new) && toggle(ui, label("uv.own"), !is_new) {

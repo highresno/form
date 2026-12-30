@@ -92,7 +92,7 @@ fn main() {
                 .map(|l| lay_part(&pieces[l.part as usize], l).map(std::sync::Arc::new))
                 .collect()
         };
-        let shape = Shape::put_together(&project.retopo, model, &parts, &[], &tree);
+        let shape = Shape::put_together(&project.retopo, model, &model.source, &parts, &[], &tree);
         engine.set_model(model, &tree);
         engine.set_surface(&Surface::new(shape.mesh, &project, Some(&model.source), &[]));
         engine.start_baking(&project.bake, true);

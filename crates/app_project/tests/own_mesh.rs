@@ -20,7 +20,7 @@ fn sheet(from: Vec2) -> Source {
 fn made(project: &Project, source: Source) -> (Shape, Surface) {
     let model = Model::new(source);
     let tree = Bvh::new(&model.source.points, &model.source.triangles);
-    let shape = Shape::put_together(&project.retopo, &model, &[], &[], &tree);
+    let shape = Shape::put_together(&project.retopo, &model, &model.source, &[], &[], &tree);
     let surface = Surface::new(shape.mesh.clone(), project, Some(&model.source), &[]);
     (shape, surface)
 }

@@ -38,6 +38,13 @@ impl From<std::io::Error> for FileError {
 struct Head {
     format: u32,
     project: Project,
+    #[serde(flatten)]
+    model: Packed,
+}
+
+/// About a model whose numbers lie apart.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Packed {
     name: String,
     parts: Vec<Part>,
     points: usize,
@@ -48,8 +55,9 @@ struct Head {
     quads: Vec<u32>,
 }
 
-/// 2: masks are painted with greys and lie apart from the content.
-const FORMAT: u32 = 2;
+/// 2: masks are painted with greys and lie apart from the content. 3: there is another model in it, which those from
+/// before would have lost without a word.
+const FORMAT: u32 = 3;
 
 fn in_rows(quads: &[bool]) -> Vec<u32> {
     let (mut rows, mut i) = (Vec::new(), 0);
@@ -76,27 +84,55 @@ fn from_rows(rows: &[u32], triangles: usize) -> Vec<bool> {
     if quads.len() == triangles { quads } else { Vec::new() }
 }
 
-pub fn save(path: &Path, project: &Project, model: &Model) -> Result<(), FileError> {
-    let s = &model.source;
-    let head = Head {
-        format: FORMAT,
-        project: project.clone(),
+pub(crate) fn pack(s: &Source, out: &mut Vec<u8>) -> Packed {
+    out.reserve(s.points.len() * 12 + s.triangles.len() * 72);
+    s.points.iter().flat_map(|p| p.to_array()).for_each(|x| out.extend(x.to_le_bytes()));
+    s.triangles.iter().flatten().for_each(|x| out.extend(x.to_le_bytes()));
+    s.normals.iter().flatten().flat_map(|p| p.to_array()).for_each(|x| out.extend(x.to_le_bytes()));
+    s.uvs.iter().flatten().flatten().flat_map(|p| p.to_array()).for_each(|x| out.extend(x.to_le_bytes()));
+    Packed {
         name: s.name.clone(),
         parts: s.parts.clone(),
         points: s.points.len(),
         triangles: s.triangles.len(),
         has_uv: s.uvs.is_some(),
         quads: in_rows(&s.quads),
-    };
+    }
+}
+
+/// None: it is cut short, or the numbers can not be.
+pub(crate) fn unpack(about: Packed, body: &[u8]) -> Option<Source> {
+    let each = 3 + 9 + if about.has_uv { 6 } else { 0 };
+    let words = about.points.checked_mul(3)?.checked_add(about.triangles.checked_mul(each)?)?;
+    if Some(body.len()) != words.checked_mul(4) {
+        return None;
+    }
+    let mut words = body.as_chunks::<4>().0.iter().map(|b| [b[0], b[1], b[2], b[3]]);
+    let mut number = || f32::from_le_bytes(words.next().unwrap_or_default());
+    let points: Vec<Vec3> = (0..about.points).map(|_| Vec3::new(number(), number(), number())).collect();
+    let mut index = || number().to_bits();
+    let triangles: Vec<[u32; 3]> = (0..about.triangles).map(|_| [index(), index(), index()]).collect();
+    if triangles.iter().flatten().any(|&i| i as usize >= about.points) {
+        return None;
+    }
+    let mut v3 = || Vec3::new(number(), number(), number());
+    let normals = (0..about.triangles).map(|_| [v3(), v3(), v3()]).collect();
+    let mut v2 = || Vec2::new(number(), number());
+    let uvs = about.has_uv.then(|| (0..about.triangles).map(|_| [v2(), v2(), v2()]).collect());
+    let quads = from_rows(&about.quads, about.triangles);
+    Some(Source { name: about.name, points, triangles, normals, uvs, parts: about.parts, quads })
+}
+
+pub fn save(path: &Path, project: &Project, model: &Model) -> Result<(), FileError> {
+    let mut body = Vec::new();
+    let format = if project.others.is_empty() { 2 } else { FORMAT };
+    let head = Head { format, project: project.clone(), model: pack(&model.source, &mut body) };
     let head = serde_json::to_vec(&head).map_err(|e| FileError::Io(e.into()))?;
-    let mut out = Vec::with_capacity(head.len() + s.points.len() * 12 + s.triangles.len() * 50 + 16);
+    let mut out = Vec::with_capacity(head.len() + body.len() + 16);
     out.extend_from_slice(SIGN);
     out.extend((head.len() as u64).to_le_bytes());
     out.extend(head);
-    s.points.iter().flat_map(|p| p.to_array()).for_each(|x| out.extend(x.to_le_bytes()));
-    s.triangles.iter().flatten().for_each(|x| out.extend(x.to_le_bytes()));
-    s.normals.iter().flatten().flat_map(|p| p.to_array()).for_each(|x| out.extend(x.to_le_bytes()));
-    s.uvs.iter().flatten().flatten().flat_map(|p| p.to_array()).for_each(|x| out.extend(x.to_le_bytes()));
+    out.extend(body);
     // Beside it first: when something goes wrong the old file is still whole.
     let beside = path.with_extension("part");
     let mut file = std::fs::File::create(&beside)?;
@@ -108,13 +144,17 @@ pub fn save(path: &Path, project: &Project, model: &Model) -> Result<(), FileErr
 }
 
 pub fn open(path: &Path) -> Result<(Project, Model), FileError> {
+    #[derive(Deserialize)]
+    struct Format {
+        format: u32,
+    }
     let bytes = std::fs::read(path)?;
     let rest = bytes.strip_prefix(SIGN).ok_or(FileError::Damaged)?;
     let (long, rest) = rest.split_first_chunk::<8>().ok_or(FileError::Damaged)?;
     let long = u64::from_le_bytes(*long) as usize;
     let head = rest.get(..long).ok_or(FileError::Damaged)?;
-    let format = serde_json::from_slice::<serde_json::Value>(head).map_err(|_| FileError::Damaged)?["format"].as_u64();
-    if format.is_none_or(|f| f > u64::from(FORMAT)) {
+    let is_newer = |h: Format| h.format > FORMAT;
+    if serde_json::from_slice(head).map_err(|_| FileError::Damaged).map(is_newer)? {
         return Err(FileError::Newer);
     }
     let mut head: Head = serde_json::from_slice(head).map_err(|_| FileError::Damaged)?;
@@ -123,32 +163,7 @@ pub fn open(path: &Path) -> Result<(Project, Model), FileError> {
     }
     head.project.number();
     head.project.tidy();
-    let body = &rest[long..];
-    let words = head.points * 3 + head.triangles * (3 + 9 + if head.has_uv { 6 } else { 0 });
-    if body.len() != words * 4 {
-        return Err(FileError::Damaged);
-    }
-    let mut words = body.as_chunks::<4>().0.iter().map(|b| [b[0], b[1], b[2], b[3]]);
-    let mut number = || f32::from_le_bytes(words.next().unwrap_or_default());
-    let points: Vec<Vec3> = (0..head.points).map(|_| Vec3::new(number(), number(), number())).collect();
-    let mut index = || number().to_bits();
-    let triangles: Vec<[u32; 3]> = (0..head.triangles).map(|_| [index(), index(), index()]).collect();
-    if triangles.iter().flatten().any(|&i| i as usize >= head.points) {
-        return Err(FileError::Damaged);
-    }
-    let mut v3 = || Vec3::new(number(), number(), number());
-    let normals = (0..head.triangles).map(|_| [v3(), v3(), v3()]).collect();
-    let mut v2 = || Vec2::new(number(), number());
-    let uvs = head.has_uv.then(|| (0..head.triangles).map(|_| [v2(), v2(), v2()]).collect());
-    let source = Source {
-        name: head.name,
-        points,
-        triangles,
-        normals,
-        uvs,
-        parts: head.parts,
-        quads: from_rows(&head.quads, head.triangles),
-    };
+    let source = unpack(head.model, &rest[long..]).ok_or(FileError::Damaged)?;
     Ok((head.project, Model::new(source)))
 }
 

@@ -12,7 +12,7 @@ fn main() {
     let mut project = Project::default();
     project.retopo.keep = true;
     let clock = Instant::now();
-    let shape = Shape::put_together(&project.retopo, &model, &[], &[], &tree);
+    let shape = Shape::put_together(&project.retopo, &model, &model.source, &[], &[], &tree);
     println!("{} triangles, {} faces, {:?}", model.source.triangles.len(), shape.mesh.faces.len(), clock.elapsed());
     let clock = Instant::now();
     let _ = Surface::quick(shape.mesh.clone(), &project);

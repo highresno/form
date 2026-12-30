@@ -142,6 +142,11 @@ impl Baking {
                 Give::Picture(&seeds[0].view),
             ],
         );
+        g.end(e);
+        let even = engine.given_light(&self.settings, &even).unwrap_or(even);
+        let own = engine.given_normal(&self.settings, &self.normal);
+        let from = own.as_ref().unwrap_or(&self.normal);
+        let mut e = g.begin();
         let reach = self.padding.clamp(1, 512) as f32;
         let three = |e: &mut wgpu::CommandEncoder, pass, to: &[&wgpu::TextureView], jump: f32, seeds: &Tex| {
             g.run(
@@ -150,7 +155,7 @@ impl Baking {
                 to,
                 &[
                     Give::Numbers(&[jump, reach, 0.0, 0.0]),
-                    Give::Picture(&self.normal.view),
+                    Give::Picture(&from.view),
                     Give::Picture(&even.view),
                     Give::Picture(&self.place.view),
                     Give::Picture(&seeds.view),

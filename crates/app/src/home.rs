@@ -116,7 +116,8 @@ impl App {
         self.busy = Some("note.opening");
         self.post.away(move |post| match app_project::open(&folder.join(WORK)) {
             Ok((project, model)) => {
-                let loaded = work::load(std::sync::Arc::unwrap_or_clone(model.source), &project.forms);
+                work::read_maps(&project);
+                let loaded = work::load(std::sync::Arc::unwrap_or_clone(model.source), &project);
                 let path = kept.path.clone();
                 let restored = Some(Restored(kept));
                 post.send(News::Opened { project: Box::new(project), loaded: loaded.into(), path, restored });

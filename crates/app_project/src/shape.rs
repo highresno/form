@@ -117,15 +117,16 @@ pub struct Shape {
 }
 
 impl Shape {
-    /// `parts`: what `lay_part` gave, by number. `forms`: the quads of text and shapes. `ground`: all that is there.
+    /// `own`: the mesh that is used when he keeps it. `parts`: what `lay_part` gave, by number. `forms`: the quads of text and shapes. `ground`: all that is there.
     pub fn put_together(
         retopo: &Retopo,
         model: &Model,
+        own: &Source,
         parts: &[Option<Arc<QuadMesh>>],
         forms: &[QuadMesh],
         ground: &Bvh,
     ) -> Self {
-        let mut free = if retopo.keep { as_it_is(&model.source) } else { QuadMesh::default() };
+        let mut free = if retopo.keep { as_it_is(own) } else { QuadMesh::default() };
         for (i, part) in parts.iter().enumerate() {
             if let Some(part) = part
                 && !retopo.keep
@@ -215,7 +216,7 @@ fn sides_of(mesh: &QuadMesh, fronts: &[Option<Vec3>]) -> Vec<u8> {
 }
 
 impl Surface {
-    /// `fronts`: for parts that are text or shapes, which way their front looks.
+    /// `source`: the mesh that is used when he keeps it. `fronts`: for parts that are text or shapes, which way their front looks.
     pub fn new(mesh: QuadMesh, project: &Project, source: Option<&Source>, fronts: &[Option<Vec3>]) -> Self {
         let given = source.filter(|_| project.retopo.keep && !project.uv.anew && project.uv.marks.is_empty());
         let unwrap = match given.and_then(|s| given_map(&mesh, s)) {
@@ -225,7 +226,10 @@ impl Surface {
             }
             None => app_uv::unwrap_sides(&mesh, &project.uv, &sides_of(&mesh, fronts)),
         };
-        Self::with(mesh, unwrap, project.uv.angle)
+        // They belong to the map, and to a map for normals that was made for it.
+        let own = given.filter(|_| unwrap.is_given).and_then(|s| own_normals(&mesh, s));
+        let normals = own.unwrap_or_else(|| corner_normals(&mesh, project.uv.angle));
+        Self::with(mesh, unwrap, normals)
     }
 
     /// Without a flat map: to look at while he drags.
@@ -237,11 +241,11 @@ impl Surface {
             is_seam: vec![false; edges],
             ..Unwrap::default()
         };
-        Self::with(mesh, unwrap, project.uv.angle)
+        let normals = corner_normals(&mesh, project.uv.angle);
+        Self::with(mesh, unwrap, normals)
     }
 
-    fn with(mesh: QuadMesh, unwrap: Unwrap, angle: f32) -> Self {
-        let normals = corner_normals(&mesh, angle);
+    fn with(mesh: QuadMesh, unwrap: Unwrap, normals: Vec<[Vec3; 4]>) -> Self {
         let (triangles, from) = mesh.triangles();
         let cage = mesh.point_normals();
         let mut corners: Vec<Corner> = Vec::with_capacity(triangles.len() * 3);
@@ -296,6 +300,26 @@ fn given_map(mesh: &QuadMesh, source: &Source) -> Option<Unwrap> {
     // Several squares laid on one would show what is painted in several places. And some files have only zeros.
     let is_good = is_inside && map.covers(mesh) > 0.001 && !(was_moved && map.overlaps(mesh));
     is_good.then_some(map)
+}
+
+/// The normals the file came with, as long as every point is where it was.
+fn own_normals(mesh: &QuadMesh, source: &Source) -> Option<Vec<[Vec3; 4]>> {
+    if mesh.points != source.points {
+        return None;
+    }
+    let mut out = Vec::with_capacity(mesh.faces.len());
+    let mut t = 0;
+    for face in &mesh.faces {
+        let [a, b, c] = *source.normals.get(t)?;
+        t += 1;
+        let mut last = Vec3::Z;
+        if face[3] != NONE {
+            last = source.normals.get(t)?[2];
+            t += 1;
+        }
+        out.push([a, b, c, last]);
+    }
+    Some(out)
 }
 
 /// Smooth, but not over edges that turn more than `angle` degrees: the map is cut there too.

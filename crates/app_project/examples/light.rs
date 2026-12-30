@@ -19,7 +19,7 @@ fn main() {
     let tree = app_mesh::Bvh::new(&model.source.points, &model.source.triangles);
     let names: Vec<String> = model.source.parts.iter().map(|p| p.name.clone()).collect();
     let write = |project: &Project, parts: &[Option<Arc<app_mesh::QuadMesh>>], has_map: bool, to: &str| {
-        let shape = Shape::put_together(&project.retopo, &model, parts, &[], &tree);
+        let shape = Shape::put_together(&project.retopo, &model, &model.source, parts, &[], &tree);
         let make =
             if has_map { Surface::new(shape.mesh, project, None, &[]) } else { Surface::quick(shape.mesh, project) };
         let uv = has_map.then_some(&make.unwrap.at);

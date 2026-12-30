@@ -140,7 +140,7 @@ impl App {
             self.edit("done.lock", |p| p.retopo.locked.clear());
         }
         // A model from a scan can have thousands.
-        for (i, part) in loaded.model.source.parts.iter().enumerate().take(loaded.pieces.len().min(400)) {
+        for (i, part) in loaded.model.source.parts.iter().enumerate().take(loaded.part_count.min(400)) {
             let id = i as u32;
             let is_locked = project.retopo.locked.contains_key(&id);
             let is_failed = failed.contains(&id);

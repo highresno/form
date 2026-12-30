@@ -2,7 +2,10 @@
 
 use app_engine::Line;
 use app_mesh::{Bvh, Edges, NONE, QuadMesh, Source};
-use app_project::{Form, FormMemory, FormPart, Laying, Model, Outline, Project, Shape, Surface, What, lay_part};
+use app_project::{
+    Form, FormMemory, FormPart, Given, Laying, MapKind, Model, Other, Others, Outline, Project, Shape, Surface, What,
+    lay_part,
+};
 use app_retopo::Piece;
 use glam::Vec3;
 use rayon::prelude::*;
@@ -14,11 +17,21 @@ use std::sync::{Arc, Condvar, Mutex};
 pub struct Loaded {
     /// What was opened. It never changes, and is what is written to the file.
     pub base: Model,
-    /// That with text and shapes beside it.
+    /// What is baked from and laid over: that, or another he has brought in.
+    pub high: Model,
+    /// The mesh that is used when he keeps it: that, or another.
+    pub low: Arc<Source>,
+    /// The high one with text and shapes beside it. Its parts are those of the low one when that one is used.
     pub model: Model,
     pub tree: Arc<Bvh>,
-    /// Of what was opened. The parts of the forms come after them.
+    /// Of the high one.
     pub pieces: Vec<Arc<Piece>>,
+    /// How many parts there are before those of the forms.
+    pub part_count: usize,
+    /// Each part of the low one has something of its own to be baked from.
+    pub is_matched: bool,
+    others: Others,
+    in_low_parts: bool,
     pub sides: app_project::Sides,
     /// What the forms were when this was made, and their parts.
     pub forms: Vec<Form>,
@@ -28,18 +41,30 @@ pub struct Loaded {
 impl Loaded {
     /// What his settings for symmetry and quads are about: a text beside the model does not move its middle.
     pub fn main(&self) -> &Model {
-        if self.base.source.points.is_empty() { &self.model } else { &self.base }
+        if self.high.source.points.is_empty() { &self.model } else { &self.high }
     }
 
     /// Which way the front of each part looks, if it is text or a shape.
     fn fronts(&self) -> Vec<Option<glam::Vec3>> {
         let forms = self.form_parts.iter().map(|p| self.forms.get(p.form).map(Form::front));
-        std::iter::repeat_n(None, self.pieces.len()).chain(forms).collect()
+        std::iter::repeat_n(None, self.part_count).chain(forms).collect()
+    }
+
+    /// One model is baked onto another.
+    pub fn has_two(&self) -> bool {
+        !Arc::ptr_eq(&self.high.source, &self.low)
+    }
+
+    /// Whether this is how `project` wants it.
+    fn is_for(&self, project: &Project) -> bool {
+        self.forms == project.forms
+            && self.others == project.others
+            && self.in_low_parts == (self.has_two() && project.retopo.keep)
     }
 
     /// The form a part belongs to.
     pub fn form_of(&self, part: u32) -> Option<u64> {
-        let part = self.form_parts.get((part as usize).checked_sub(self.pieces.len())?)?;
+        let part = self.form_parts.get((part as usize).checked_sub(self.part_count)?)?;
         Some(self.forms.get(part.form)?.id)
     }
 }
@@ -75,6 +100,14 @@ pub enum News {
     },
     /// The collection was looked through.
     Library(Box<app_engine::Library>),
+    /// Another model for the project that is open, with what follows from it.
+    Brought {
+        others: Others,
+        keep: bool,
+        by_part: bool,
+        is_near: bool,
+    },
+    Map(Given),
     /// A drawing for the project that is open.
     Drawing(Box<Form>),
     Saved {
@@ -87,6 +120,8 @@ pub enum News {
     Exported(PathBuf),
     Failed(String),
     Picked(Want, PathBuf),
+    /// Two models that belong together.
+    PickedTwo([PathBuf; 2]),
     /// He closed the window where a file is chosen.
     NotPicked,
 }
@@ -98,6 +133,10 @@ pub enum Want {
     SaveAs,
     ExportTo,
     Drawing,
+    /// To bake from, or onto.
+    High,
+    Low,
+    Map(MapKind),
 }
 
 /// Where news goes. The window wakes when some comes.
@@ -121,25 +160,63 @@ impl Post {
     }
 }
 
-pub fn load(source: Source, forms: &[Form]) -> Loaded {
-    let base = Model::new(source);
-    let s = &base.source;
-    let pieces = (0..s.parts.len()).into_par_iter().map(|i| Arc::new(Piece::new(s, i))).collect();
-    beside(base, pieces, forms, &mut FormMemory::default())
+pub fn load(source: Source, project: &Project) -> Loaded {
+    gather(Model::new(source), project, None, &mut FormMemory::default())
 }
 
-/// The model with the forms beside it.
-fn beside(base: Model, pieces: Vec<Arc<Piece>>, forms: &[Form], memory: &mut FormMemory) -> Loaded {
-    let form_parts = memory.parts(forms);
-    let model = if form_parts.is_empty() {
-        base.clone()
+/// The pixels of the maps that came from files, so that no one has to wait for them later.
+pub fn read_maps(project: &Project) {
+    for given in &project.bake.given {
+        if !app_engine::read_picture(&given.picture) {
+            log::warn!("{} could not be read", given.name);
+        }
+    }
+}
+
+/// All that the project stands on. What is the same as in `old` is taken from there.
+fn gather(base: Model, project: &Project, old: Option<&Loaded>, memory: &mut FormMemory) -> Loaded {
+    let others = &project.others;
+    let (high, low) = (others.high(&base.source).clone(), others.low(&base.source).clone());
+    let (high, pieces) = match old.filter(|o| Arc::ptr_eq(&o.high.source, &high)) {
+        Some(o) => (o.high.clone(), o.pieces.clone()),
+        None => {
+            let pieces = (0..high.parts.len()).into_par_iter().map(|i| Arc::new(Piece::new(&high, i))).collect();
+            (if Arc::ptr_eq(&high, &base.source) { base.clone() } else { Model::shared(high) }, pieces)
+        }
+    };
+    let in_low_parts = project.retopo.keep && !Arc::ptr_eq(&high.source, &low);
+    let (own, is_matched) = if in_low_parts {
+        let (source, is_matched) = app_project::in_parts_of(&high.source, &low);
+        (Model::new(source), is_matched)
     } else {
-        Model::new(app_project::with_forms(&base.source, forms, &form_parts))
+        (high.clone(), true)
+    };
+    let part_count = own.source.parts.len();
+    let form_parts = memory.parts(&project.forms);
+    let model = if form_parts.is_empty() {
+        own
+    } else {
+        Model::new(app_project::with_forms(&own.source, &project.forms, &form_parts))
     };
     let s = &model.source;
     let tree = Arc::new(Bvh::new(&s.points, &s.triangles));
     let sides = app_project::Sides::of(s);
-    Loaded { base, model, tree, pieces, sides, forms: forms.to_vec(), form_parts }
+    let (forms, others) = (project.forms.clone(), others.clone());
+    Loaded {
+        base,
+        high,
+        low,
+        model,
+        tree,
+        pieces,
+        part_count,
+        is_matched,
+        others,
+        in_low_parts,
+        sides,
+        forms,
+        form_parts,
+    }
 }
 
 pub fn is_project(path: &Path) -> bool {
@@ -169,8 +246,9 @@ pub fn open(post: &Post, path: PathBuf) {
     if is_project(&path) {
         match app_project::open(&path) {
             Ok((project, model)) => {
+                read_maps(&project);
                 let source = Arc::unwrap_or_clone(model.source);
-                let loaded = Arc::new(load(source, &project.forms));
+                let loaded = Arc::new(load(source, &project));
                 post.send(News::Opened { project: Box::new(project), loaded, path: Some(path), restored: None });
             }
             Err(e) => post.send(News::Failed(format!("error.{}", e.code()))),
@@ -205,7 +283,58 @@ pub fn empty(post: &Post) {
     fresh(post, Source { name: app_labels::label("project.new").to_owned(), ..Source::default() }, vec![]);
 }
 
-fn fresh(post: &Post, source: Source, forms: Vec<Form>) {
+/// Two models at once: the heavier one is baked onto the other.
+pub fn open_two(post: &Post, paths: [PathBuf; 2]) {
+    let both: Vec<_> = paths.par_iter().map(|p| app_mesh::import(p)).collect();
+    let mut models = Vec::new();
+    for one in both {
+        match one {
+            Ok(source) => models.push(source),
+            Err(e) => return post.send(News::Failed(format!("error.{}", e.code()))),
+        }
+    }
+    models.sort_by_key(|m| m.triangles.len());
+    let (Some(high), Some(low)) = (models.pop(), models.pop()) else { return };
+    let mut project = begin(&low, vec![]);
+    let is_near = app_project::lie_together(&high, &low);
+    project.others.high = Some(Other(Arc::new(high)));
+    let loaded = load(low, &project);
+    project.bake.by_part = loaded.is_matched;
+    post.send(News::Opened { project: Box::new(project), loaded: Arc::new(loaded), path: None, restored: None });
+    if !is_near {
+        post.send(News::Failed("note.apart".into()));
+    }
+}
+
+/// Another model beside the one that is open, to bake from or onto.
+pub fn bring(post: &Post, path: &Path, is_high: bool, opened: &Loaded, project: &Project) {
+    let source = match app_mesh::import(path) {
+        Ok(source) => Arc::new(source),
+        Err(e) => return post.send(News::Failed(format!("error.{}", e.code()))),
+    };
+    let (mut others, mut keep) = (project.others.clone(), project.retopo.keep);
+    if is_high {
+        others.high = Some(Other(source));
+    } else {
+        (others.low, keep) = (Some(Other(source)), true);
+    }
+    let (high, low) = (others.high(&opened.base.source), others.low(&opened.base.source));
+    let is_near = app_project::lie_together(high, low);
+    let by_part = !keep || app_project::in_parts_of(high, low).1;
+    post.send(News::Brought { others, keep, by_part, is_near });
+}
+
+/// A map that was made elsewhere.
+pub fn bring_map(post: &Post, path: &Path, kind: MapKind) {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let picture = std::fs::read(path).ok().map(app_project::Picture::new).filter(app_engine::read_picture);
+    post.send(match picture {
+        Some(picture) => News::Map(Given { kind, name, flip: false, picture }),
+        None => News::Failed("error.map".into()),
+    });
+}
+
+fn begin(source: &Source, forms: Vec<Form>) -> Project {
     let next_id = forms.len() as u64;
     let mut project = Project { name: source.name.clone(), forms, next_id, ..Project::default() };
     // Smaller maps where there is no graphics card, for tests.
@@ -214,7 +343,12 @@ fn fresh(post: &Post, source: Source, forms: Vec<Form>) {
     }
     // What he opens stays as it is until he asks for new quads.
     project.retopo.keep = !source.parts.is_empty();
-    let loaded = Arc::new(load(source, &project.forms));
+    project
+}
+
+fn fresh(post: &Post, source: Source, forms: Vec<Form>) {
+    let project = begin(&source, forms);
+    let loaded = Arc::new(load(source, &project));
     post.send(News::Opened { project: Box::new(project), loaded, path: None, restored: None });
 }
 
@@ -284,16 +418,23 @@ fn work(wish: &(Mutex<Option<Wish>>, Condvar), post: &Post) {
 
 fn shape(memory: &mut Memory, wish: Wish, post: &Post, is_old: &(dyn Fn() -> bool + Sync)) -> Option<Shaped> {
     let Wish { loaded, project, quick } = wish;
-    if memory.loaded.as_ref().is_none_or(|l| !Arc::ptr_eq(&l.base.source, &loaded.base.source)) {
+    if memory.loaded.as_ref().is_none_or(|l| !Arc::ptr_eq(&l.high.source, project.others.high(&loaded.base.source))) {
         let forms = std::mem::take(&mut memory.forms);
-        *memory = Memory { parts: vec![Vec::new(); loaded.pieces.len()], forms, ..Memory::default() };
+        *memory = Memory { forms, ..Memory::default() };
     }
     // Text and shapes first: they are part of what the quads lie on.
-    let known = [Some(&loaded), memory.loaded.as_ref()].into_iter().flatten().find(|l| l.forms == project.forms);
+    let known = [Some(&loaded), memory.loaded.as_ref()]
+        .into_iter()
+        .flatten()
+        .find(|l| l.is_for(&project) && Arc::ptr_eq(&l.base.source, &loaded.base.source));
     let loaded = match known {
         Some(l) => l.clone(),
-        None => Arc::new(beside(loaded.base.clone(), loaded.pieces.clone(), &project.forms, &mut memory.forms)),
+        None => {
+            let old = memory.loaded.clone().unwrap_or_else(|| loaded.clone());
+            Arc::new(gather(loaded.base.clone(), &project, Some(&*old), &mut memory.forms))
+        }
     };
+    memory.parts.resize(loaded.pieces.len(), Vec::new());
     memory.loaded = Some(loaded.clone());
     let mut parts: Vec<Option<Arc<QuadMesh>>> = vec![None; loaded.pieces.len()];
     let mut failed = Vec::new();
@@ -341,12 +482,12 @@ fn shape(memory: &mut Memory, wish: Wish, post: &Post, is_old: &(dyn Fn() -> boo
     }
     let steps: Vec<app_retopo::Step> =
         project.retopo.now().filter(|s| s.on && s.step.is_before()).map(|s| (*s.step).clone()).collect();
-    let first = loaded.pieces.len() as u32;
+    let first = loaded.part_count as u32;
     let tell = |done, of| post.send(News::Laid(done, of));
     let laid = memory.forms.lay(&loaded.forms, &loaded.form_parts, &steps, first, is_old, &tell)?;
     failed.extend(laid.iter().enumerate().filter(|(_, m)| m.is_none()).map(|(i, _)| first + i as u32));
     let forms: Vec<QuadMesh> = laid.into_iter().flatten().collect();
-    let shape = Shape::put_together(&project.retopo, loaded.main(), &parts, &forms, &loaded.tree);
+    let shape = Shape::put_together(&project.retopo, loaded.main(), &loaded.low, &parts, &forms, &loaded.tree);
     let is_first = project.retopo.keep && !std::mem::replace(&mut memory.is_own_seen, project.retopo.keep);
     if is_first && !quick && shape.mesh.faces.len() > MANY {
         let surface = Surface::quick(shape.mesh.clone(), &project);
@@ -358,7 +499,7 @@ fn shape(memory: &mut Memory, wish: Wish, post: &Post, is_old: &(dyn Fn() -> boo
     let surface = if quick {
         Surface::quick(shape.mesh, &project)
     } else {
-        Surface::new(shape.mesh, &project, Some(&loaded.model.source), &loaded.fronts())
+        Surface::new(shape.mesh, &project, Some(&loaded.low), &loaded.fronts())
     };
     Some(finish(project, loaded, quick, surface, shape.idle, failed))
 }

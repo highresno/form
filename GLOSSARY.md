@@ -6,6 +6,8 @@
 | Sheet | one flat outline with its holes: a letter, a star | `app_outline::Sheet` |
 | Source | the model as it was opened, and the text and shapes beside it | `app_mesh` |
 | Quads | the mesh that is unwrapped and painted: new, or from the file | `QuadMesh` |
+| High poly, low poly | the model that is baked from, and the one baked onto | `Project::others`, `Loaded::high`, `Loaded::low` |
+| Given map | a map from a file in place of a baked one | `Bake::given`, `given.rs` |
 | Mesh from file | the model used just as it came | `Retopo::keep`, `shape.rs` |
 | Step | one change on top of the automatic quads | `app_retopo::Step` |
 | Odd point | where not four quads meet | `field.rs` |

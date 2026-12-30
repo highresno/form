@@ -28,7 +28,7 @@ fn bench() -> Option<Bench> {
         .iter()
         .map(|l| lay_part(&pieces[l.part as usize], l).map(Arc::new))
         .collect();
-    let shape = Shape::put_together(&project.retopo, &model, &parts, &[], &tree);
+    let shape = Shape::put_together(&project.retopo, &model, &model.source, &parts, &[], &tree);
     engine.set_model(&model, &tree);
     engine.set_surface(&Surface::new(shape.mesh, &project, Some(&model.source), &[]));
     engine.start_baking(&project.bake, true);
@@ -340,4 +340,42 @@ fn painting_begins_without_shade_and_keeps_its_strokes_when_shade_comes() {
     bake(&mut b, true);
     assert!(b.engine.has_light() && shade(&mut b) < plain, "now something lies in the shade");
     assert!((b.red() - before).abs() < 0.005, "and the stroke is where it was");
+}
+
+/// A picture as a file, from what was read off the card.
+fn png(bytes: &[u8], n: u32) -> Picture {
+    let mut file = std::io::Cursor::new(Vec::new());
+    let (color, format) = (image::ColorType::Rgba8, image::ImageFormat::Png);
+    image::write_buffer_with_format(&mut file, bytes, n, n, color, format).unwrap();
+    Picture::new(file.into_inner())
+}
+
+#[test]
+fn a_map_that_goes_out_and_comes_in_is_the_same_map() {
+    let Some(mut b) = bench() else { return };
+    let n = b.project.bake.size;
+    let read = |b: &mut Bench, c| b.engine.read_baked(c).unwrap();
+    let off =
+        |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| f32::from(a.abs_diff(*b))).sum::<f32>() / a.len() as f32;
+    let normal = read(&mut b, app_engine::Channel::BakedNormal);
+    let mut turned = normal.clone();
+    turned.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[1] = 255 - p[1]);
+    let bake = |b: &mut Bench, given: Vec<Given>, full| {
+        b.project.bake.given = given;
+        b.engine.start_baking(&b.project.bake, full);
+        while b.engine.bake_more(Duration::from_secs(1)).is_some_and(|d| d < 1.0) {}
+    };
+    let given = |kind, flip, picture| Given { kind, name: String::new(), flip, picture };
+    bake(&mut b, vec![given(MapKind::Normal, false, png(&normal, n))], false);
+    let same = read(&mut b, app_engine::Channel::BakedNormal);
+    assert!(off(&normal, &same) < 1.5, "{}", off(&normal, &same));
+    bake(&mut b, vec![given(MapKind::Normal, true, png(&turned, n))], false);
+    let same = read(&mut b, app_engine::Channel::BakedNormal);
+    assert!(off(&normal, &same) < 1.5, "green turned: {}", off(&normal, &same));
+    // Shade from a file is there without baking any.
+    let grey = png(&[90, 90, 90, 255].repeat((n * n) as usize), n);
+    bake(&mut b, vec![given(MapKind::Shade, false, grey)], false);
+    let shade = read(&mut b, app_engine::Channel::Shade);
+    let there = shade.as_chunks::<4>().0.iter().filter(|p| p[0].abs_diff(90) < 2).count() as f32;
+    assert!(there / (n * n) as f32 > 0.3, "{there}");
 }

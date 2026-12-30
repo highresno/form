@@ -7,6 +7,7 @@ mod file;
 mod form;
 mod layers;
 mod order;
+mod others;
 mod own;
 mod presets;
 mod recipe;
@@ -19,6 +20,7 @@ pub use file::{FileError, open, save};
 pub use form::{Form, FormMemory, FormPart, Outline, What, with_forms};
 pub use layers::*;
 pub use order::Where;
+pub use others::{Given, MapKind, Other, Others, Picture, Pixels, in_parts_of, lie_together};
 pub use own::OwnRecipe;
 pub use presets::{Preset, Shelf, shelf};
 pub use recipe::read_recipe;
@@ -94,11 +96,30 @@ pub struct Bake {
     pub edge: f32,
     /// Pixels around the islands.
     pub padding: u32,
+    /// Maps that are not baked, but came from files.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub given: Vec<Given>,
+}
+
+impl Bake {
+    pub fn given(&self, kind: MapKind) -> Option<&Given> {
+        self.given.iter().find(|g| g.kind == kind)
+    }
 }
 
 impl Default for Bake {
     fn default() -> Self {
-        Self { size: 2048, cage: 0.03, by_part: true, smooth: 2, shade: 0.2, rays: 32, edge: 0.012, padding: 16 }
+        Self {
+            size: 2048,
+            cage: 0.03,
+            by_part: true,
+            smooth: 2,
+            shade: 0.2,
+            rays: 32,
+            edge: 0.012,
+            padding: 16,
+            given: Vec::new(),
+        }
     }
 }
 
@@ -107,6 +128,9 @@ impl Default for Bake {
 pub struct Project {
     pub name: String,
     pub retopo: Retopo,
+    /// Another model to bake from or onto.
+    #[serde(skip_serializing_if = "Others::is_empty")]
+    pub others: Others,
     /// Text and shapes, beside the model.
     pub forms: Vec<Form>,
     pub uv: app_uv::Settings,
@@ -192,7 +216,11 @@ pub struct Model {
 
 impl Model {
     pub fn new(source: Source) -> Self {
+        Self::shared(Arc::new(source))
+    }
+
+    pub fn shared(source: Arc<Source>) -> Self {
         let [a, b] = source.bounds();
-        Self { size: source.size(), middle: (a + b) / 2.0, source: Arc::new(source) }
+        Self { size: source.size(), middle: (a + b) / 2.0, source }
     }
 }

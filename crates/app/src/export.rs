@@ -46,7 +46,8 @@ impl App {
         let wants_maps = s.export_textures || s.export_baked || s.export_glb && s.export_inside;
         if wants_maps && !self.is_baked() {
             // The textures belong to these quads, so they are made before they go out.
-            self.engine.start_baking(&project.bake, true);
+            let bake = self.doc.as_ref().map_or_else(|| project.bake.clone(), Self::bake_settings);
+            self.engine.start_baking(&bake, true);
             while self.engine.bake_more(Duration::from_secs(1)).is_some_and(|d| d < 1.0) {}
             self.bake_again();
         }

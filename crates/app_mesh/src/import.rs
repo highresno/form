@@ -218,7 +218,8 @@ fn glb_chunks(bytes: &[u8]) -> Option<(&[u8], Option<&[u8]>)> {
     Some((json, bin))
 }
 
-fn base64(text: &str) -> Vec<u8> {
+/// Bytes that were written as letters, six bits in each.
+pub fn from_text(text: &str) -> Vec<u8> {
     let (mut out, mut kept, mut bits) = (Vec::with_capacity(text.len() * 3 / 4), 0u32, 0);
     for b in text.bytes() {
         let n = match b {
@@ -394,7 +395,7 @@ fn gltf(text: &[u8], bin: Option<&[u8]>, path: &Path) -> Result<Raw, ImportError
     for buffer in json["buffers"].as_array().into_iter().flatten() {
         buffers.push(match buffer["uri"].as_str() {
             None => bin.ok_or(ImportError::Damaged)?.to_vec(),
-            Some(uri) if uri.starts_with("data:") => base64(uri.split_once(',').map_or("", |(_, d)| d)),
+            Some(uri) if uri.starts_with("data:") => from_text(uri.split_once(',').map_or("", |(_, d)| d)),
             Some(uri) => {
                 // Only a file beside this one.
                 let file = Path::new(uri).file_name().ok_or(ImportError::Damaged)?;

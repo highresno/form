@@ -7,7 +7,7 @@ use crate::tools::{Hold, Hover, Tool};
 use crate::work::{self, Loaded, News, Post, Shaped, Shaper, Want};
 use app_engine::{Around, Channel, Engine, Gpu, Line, Seen};
 use app_labels::label;
-use app_project::{Project, Spot, Store};
+use app_project::{MapKind, Project, Spot, Store};
 use app_ui_kit::tokens::{self, Type};
 use app_ui_kit::{Did, button, plate, text};
 use egui::{Align2, Rect, Ui, pos2, vec2};
@@ -198,6 +198,8 @@ pub struct App {
     pub missing_light: bool,
     /// Counts finished bakes.
     pub bakes: u64,
+    /// Whether the two models lie on each other, and for which it was asked.
+    pub near: (usize, bool),
 }
 
 /// The lines that stay from picture to picture.
@@ -213,6 +215,7 @@ enum Leaving {
     Quit,
     Start,
     Open(PathBuf),
+    OpenTwo([PathBuf; 2]),
     Sample(String),
     Pick(Want),
     New,
@@ -291,6 +294,7 @@ impl App {
             lines: Default::default(),
             line_keys: 0,
             bakes: 0,
+            near: (0, true),
             updates,
             collection,
             update_button: Default::default(),
@@ -306,6 +310,11 @@ impl App {
             post.ctx.request_repaint();
         });
         if app.take_up() {
+            return Ok(app);
+        }
+        let given: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+        if let Ok(two) = <[PathBuf; 2]>::try_from(given) {
+            app.leave(Leaving::OpenTwo(two));
             return Ok(app);
         }
         if let Some(path) = std::env::args_os().nth(1) {
@@ -405,6 +414,10 @@ impl App {
                 self.busy = Some("note.opening");
                 self.post.away(move |post| work::open(post, path));
             }
+            Leaving::OpenTwo(paths) => {
+                self.busy = Some("note.opening");
+                self.post.away(move |post| work::open_two(post, paths));
+            }
             Leaving::Sample(code) => {
                 self.busy = Some("note.opening");
                 self.post.away(move |post| work::sample(post, &code));
@@ -442,7 +455,14 @@ impl App {
                 let path = if want == Want::ExportTo {
                     folder
                 } else {
-                    folder.join(if want == Want::Drawing { "test.svg" } else { "test.form" })
+                    folder.join(match want {
+                        Want::Drawing => "test.svg",
+                        Want::High => "high.obj",
+                        Want::Low => "low.obj",
+                        Want::Map(MapKind::Normal) => "normal.png",
+                        Want::Map(_) => "grey.png",
+                        _ => "test.form",
+                    })
                 };
                 post.send(News::Picked(want, path));
                 return;
@@ -450,7 +470,17 @@ impl App {
             let dialog = rfd::FileDialog::new();
             let models = ["glb", "gltf", "obj", "stl", "svg"];
             let path = match want {
-                Want::Model => dialog.add_filter("GLB, OBJ, STL, SVG", &models).pick_file(),
+                Want::Model => {
+                    let mut all = dialog.add_filter("GLB, OBJ, STL, SVG", &models).pick_files().unwrap_or_default();
+                    if let Ok(two) = <[PathBuf; 2]>::try_from(all.clone()) {
+                        post.send(News::PickedTwo(two));
+                        return;
+                    }
+                    all.truncate(1);
+                    all.pop()
+                }
+                Want::High | Want::Low => dialog.add_filter("GLB, OBJ, STL", &models[..4]).pick_file(),
+                Want::Map(_) => dialog.add_filter("PNG, JPG", &["png", "jpg", "jpeg"]).pick_file(),
                 Want::Drawing => dialog.add_filter("SVG", &["svg"]).pick_file(),
                 Want::Project => dialog.add_filter(label("app.name"), &["form"]).pick_file(),
                 Want::SaveAs => {
@@ -517,6 +547,28 @@ impl App {
                     self.go_on(&kept);
                 }
             }
+            News::Brought { others, keep, by_part, is_near } => {
+                self.busy = None;
+                self.edit("done.model", |p| {
+                    (p.others, p.retopo.keep, p.bake.by_part) = (others, keep, by_part);
+                });
+                if !is_near {
+                    self.say_wrong(label("note.apart").to_owned());
+                }
+            }
+            News::Map(given) => {
+                self.busy = None;
+                let wide = given.picture.pixels.get().and_then(Option::as_ref).map_or(0, |p| p.size[0].max(p.size[1]));
+                self.edit("done.map", |p| {
+                    // As fine as what he brings, unless it has been made to fit another one already.
+                    if p.bake.given.is_empty() && wide > 0 {
+                        p.bake.size = wide.next_power_of_two().clamp(512, 4096);
+                    }
+                    p.bake.given.retain(|g| g.kind != given.kind);
+                    p.bake.given.push(given);
+                });
+            }
+            News::PickedTwo(paths) => self.go(Leaving::OpenTwo(paths)),
             News::Drawing(form) => {
                 self.busy = None;
                 self.add_form(*form);
@@ -580,6 +632,16 @@ impl App {
                 }
                 Want::ExportTo => self.export(path),
                 Want::Drawing => self.bring_drawing(path),
+                Want::High | Want::Low => {
+                    let Some(d) = &self.doc else { return };
+                    let (loaded, project) = (d.loaded.clone(), d.store.get().clone());
+                    self.busy = Some("note.opening");
+                    self.post.away(move |post| work::bring(post, &path, want == Want::High, &loaded, &project));
+                }
+                Want::Map(kind) => {
+                    self.busy = Some("note.opening");
+                    self.post.away(move |post| work::bring_map(post, &path, kind));
+                }
             },
         }
     }
@@ -594,11 +656,21 @@ impl App {
         })
     }
 
+    /// What to bake with: his settings, but a model that is baked onto itself is hit right where it is.
+    pub fn bake_settings(doc: &Doc) -> app_project::Bake {
+        let project = doc.store.get();
+        let mut bake = project.bake.clone();
+        if project.retopo.keep && project.forms.is_empty() && !doc.loaded.has_two() {
+            bake.cage = bake.cage.min(0.001);
+        }
+        bake
+    }
+
     pub fn is_baked(&self) -> bool {
         self.is_shaped()
             && self.engine.has_maps()
             && self.baking.is_none()
-            && self.doc.as_ref().is_some_and(|d| d.baked.as_ref() == Some(&(d.store.get().bake.clone(), true)))
+            && self.doc.as_ref().is_some_and(|d| d.baked.as_ref() == Some(&(Self::bake_settings(d), true)))
     }
 
     /// Which maps what he sees needs: none, only the shape, or shade and edges too. The rest waits until it is needed.
@@ -607,7 +679,9 @@ impl App {
             Workspace::Bake => Some(true),
             Workspace::Paint => {
                 let sees_light = matches!(self.channel, Some(Channel::Shade | Channel::Edges | Channel::Thickness));
-                Some(sees_light || project.reads_light())
+                // Shade and edges from files are there at once.
+                let has_both = [MapKind::Shade, MapKind::Edges].iter().all(|k| project.bake.given(*k).is_some());
+                Some(sees_light || project.reads_light() && !has_both)
             }
             _ => None,
         }
@@ -628,11 +702,12 @@ impl App {
         let wants = self.wants_maps(&now);
         let is_shaped = self.is_shaped();
         let Some(d) = &mut self.doc else { return };
+        let bake = Self::bake_settings(d);
         // More than he needs is as good.
-        let has = |full: bool| d.baked.as_ref().is_some_and(|(b, is_full)| *b == now.bake && *is_full >= full);
+        let has = |full: bool| d.baked.as_ref().is_some_and(|(b, is_full)| *b == bake && *is_full >= full);
         if let Some(full) = wants.filter(|full| is_shaped && !d.store.is_dragging() && !has(*full)) {
-            d.baked = Some((now.bake.clone(), full));
-            self.engine.start_baking(&now.bake, full);
+            self.engine.start_baking(&bake, full);
+            d.baked = Some((bake, full));
             self.baking = Some(0.0);
         }
         if self.baking.is_some() {
@@ -784,7 +859,13 @@ impl eframe::App for App {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.leaving = Some(Leaving::Quit);
         }
-        if let Some(path) = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned())) {
+        let dropped: Vec<PathBuf> = ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
+        let is_model = |p: &PathBuf| !work::is_drawing(p) && !work::is_project(p);
+        if let Ok(two) = <[PathBuf; 2]>::try_from(dropped.clone())
+            && two.iter().all(is_model)
+        {
+            self.leave(Leaving::OpenTwo(two));
+        } else if let Some(path) = dropped.into_iter().next() {
             if work::is_drawing(&path) && self.doc.is_some() { self.bring_drawing(path) } else { self.open(path) }
         }
         self.keys(ui);
@@ -825,7 +906,7 @@ fn is_same_shape(a: &Project, b: &Project) -> bool {
     } else {
         a.retopo == b.retopo
     };
-    is_same_mesh && a.forms == b.forms && a.uv == b.uv
+    is_same_mesh && a.forms == b.forms && a.uv == b.uv && a.others == b.others
 }
 
 /// A part of the window that draws nothing outside itself.

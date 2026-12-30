@@ -3,12 +3,14 @@
 
 mod area;
 mod bake;
+mod given;
 mod gpu;
 mod library;
 mod paint;
 mod stack;
 mod view;
 
+pub use given::read_picture;
 pub use gpu::{Gpu, Tex};
 pub use library::{Entry, Library, Pictures};
 pub use stack::Seen;
@@ -109,6 +111,8 @@ struct Passes {
     jump: Pass,
     fill: Pass,
     fill_one: Pass,
+    given_normal: Pass,
+    given_light: Pass,
     cover: Pass,
     area: Pass,
     put_color: Pass,
@@ -184,6 +188,8 @@ impl Engine {
         let with = |name: &str, parts: &[&str]| gpu.module(name, &parts.concat());
         let bake = with("bake", &[include_str!("shaders/bake.wgsl")]);
         let spread = with("spread", &[ON_SCREEN, include_str!("shaders/spread.wgsl")]);
+        let given_normal = with("given_normal", &[include_str!("shaders/given_normal.wgsl")]);
+        let given_light = with("given_light", &[ON_SCREEN, include_str!("shaders/given_light.wgsl")]);
         let stroke = include_str!("shaders/stroke.wgsl");
         let (cover_code, put_code) = stroke.split_at(stroke.find("@group(0) @binding(0) var<uniform> w").unwrap_or(0));
         let cover = with("cover", &[NOISE, ON_SCREEN, cover_code]);
@@ -222,6 +228,8 @@ impl Engine {
             jump: gpu.pass(&spread, "jump", &steps, &[F::Rg16Uint], SCREEN),
             fill: gpu.pass(&spread, "fill", &steps, &[F::Rgba16Float, F::Rgba8Unorm, F::Rgba32Float], SCREEN),
             fill_one: gpu.pass(&spread, "fill_one", &steps, &[F::Rgba8Unorm], SCREEN),
+            given_normal: gpu.pass(&given_normal, "given_normal", &[N, P, T, S], &[F::Rgba16Float], unfold),
+            given_light: gpu.pass(&given_light, "given_light", &[N, P, T, T, T, S], &[F::Rgba8Unorm], SCREEN),
             cover: gpu.pass(
                 &cover,
                 "cover",
@@ -389,7 +397,7 @@ impl Engine {
             // The same place in every pixel: what is painted there still fits, and so does the stroke he is making.
             let shape = |s: &Bake| {
                 let start = Bake::default();
-                Bake { shade: start.shade, edge: start.edge, rays: start.rays, ..s.clone() }
+                Bake { shade: start.shade, edge: start.edge, rays: start.rays, given: vec![], ..s.clone() }
             };
             let fits = self.maps.as_ref().is_some_and(|old| shape(&old.settings) == shape(&maps.settings));
             let is_done = maps.is_full || !baking.full;

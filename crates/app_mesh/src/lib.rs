@@ -8,7 +8,7 @@ mod source;
 mod write;
 
 pub use bvh::{Bvh, Hit, Near, Node};
-pub use import::{ImportError, import};
+pub use import::{ImportError, from_text, import};
 pub use quads::{Edges, NONE, QuadMesh};
 pub use samples::{SAMPLES, sample};
 pub use source::{Part, Source, triangle_normal};
