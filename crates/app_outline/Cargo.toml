@@ -1,0 +1,25 @@
+[package]
+name = "app_outline"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+app_mesh.workspace = true
+app_retopo.workspace = true
+earcut = "0.4"
+fontdb = "0.24"
+glam.workspace = true
+i_overlay = "9.5"
+log.workspace = true
+rustybuzz = "0.20"
+serde.workspace = true
+usvg = "0.51"
+
+[dev-dependencies]
+env_logger = "0.11"
+image.workspace = true

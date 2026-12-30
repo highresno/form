@@ -1,5 +1,5 @@
 use crate::tokens::{self, Type};
-use crate::{icon, text};
+use crate::{Did, icon, text};
 use egui::{Align2, Color32, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 /// Bold words over some rows. The room to the right is given back for buttons.
@@ -140,6 +140,59 @@ pub fn name_field(ui: &mut Ui, rect: Rect, words: &mut String) -> bool {
         state.store(ui.ctx(), r.id);
     }
     r.lost_focus()
+}
+
+/// Where he looks for something in a long list. It has the keys at once.
+pub fn search_field(ui: &mut Ui, words: &mut String) -> bool {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), tokens::CONTROL), Sense::hover());
+    let field = Rect::from_min_max(pos2(rect.min.x + 28.0, rect.min.y), rect.max);
+    icon(ui.painter(), "search", pos2(rect.min.x + 16.0, rect.center().y), tokens::ICON_SMALL, tokens::TEXT_MUTED);
+    let edit = egui::TextEdit::singleline(words)
+        .frame(egui::Frame::NONE)
+        .font(Type::Label.font())
+        .margin(vec2(4.0, 6.0))
+        .align(Align2::LEFT_CENTER);
+    let r = ui.put(field, edit);
+    if !r.has_focus() && !r.lost_focus() {
+        r.request_focus();
+    }
+    r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+}
+
+/// Words he writes over several lines. Every letter is seen at once, and is one step when he goes elsewhere. `now`: it
+/// takes the keys, with all of it chosen.
+pub fn words_field(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, words: &mut String, now: bool) -> Did {
+    let id = ui.scope_id().with(id);
+    let has_focus = ui.memory(|m| m.has_focus(id));
+    let edge = if has_focus { tokens::ACCENT } else { tokens::LINE };
+    let frame = egui::Frame::new()
+        .fill(tokens::SURFACE_SUNK)
+        .corner_radius(tokens::RADIUS)
+        .stroke(Stroke::new(1.0, edge))
+        .inner_margin(vec2(6.0, 5.0))
+        .outer_margin(vec2(tokens::SPACE_1, tokens::SPACE_1));
+    let rows = words.lines().count().clamp(2, 8);
+    let edit = egui::TextEdit::multiline(words)
+        .id(id)
+        .frame(egui::Frame::NONE)
+        .font(Type::Label.font())
+        .desired_rows(rows)
+        .desired_width(f32::INFINITY);
+    let r = frame.show(ui, |ui| ui.add(edit)).inner;
+    if now {
+        r.request_focus();
+        let mut state = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
+        let (start, end) = (egui::text::CCursor::new(0), egui::text::CCursor::new(words.chars().count()));
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(start, end)));
+        state.store(ui.ctx(), id);
+    }
+    if r.lost_focus() {
+        Did::Done
+    } else if r.changed() {
+        Did::Drag
+    } else {
+        Did::Nothing
+    }
 }
 
 /// A small dark plate with words, over a picture.

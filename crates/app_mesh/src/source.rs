@@ -63,6 +63,52 @@ impl Source {
         self.parts.partition_point(|p| p.first <= triangle).saturating_sub(1)
     }
 
+    /// One part, smooth where it bends little.
+    pub fn solid(name: &str, points: Vec<Vec3>, triangles: Vec<[u32; 3]>) -> Self {
+        let normals = smooth_normals(&points, &triangles, 35.0);
+        Self::with_normals(name, points, triangles, normals)
+    }
+
+    /// One part. Triangles without area go.
+    pub fn with_normals(
+        name: &str,
+        points: Vec<Vec3>,
+        mut triangles: Vec<[u32; 3]>,
+        mut normals: Vec<[Vec3; 3]>,
+    ) -> Self {
+        let [low, high] = points.iter().fold([Vec3::INFINITY, Vec3::NEG_INFINITY], |[a, b], p| [a.min(*p), b.max(*p)]);
+        let least = f64::from((high - low).max_element()).powi(2) * 1e-14;
+        let keep: Vec<bool> = triangles
+            .iter()
+            .map(|t| {
+                let [a, b, c] = t.map(|i| points[i as usize].as_dvec3());
+                (b - a).cross(c - a).length() > least
+            })
+            .collect();
+        let mut one = keep.iter();
+        triangles.retain(|_| one.next() == Some(&true));
+        let mut one = keep.iter();
+        normals.retain(|_| one.next() == Some(&true));
+        let parts = vec![Part { name: name.to_owned(), first: 0, count: triangles.len() as u32 }];
+        Self { name: name.to_owned(), points, triangles, normals, uvs: None, parts }
+    }
+
+    /// Another one beside this one. A flat map that not both have goes away.
+    pub fn append(&mut self, other: &Self) {
+        let (first, from) = (self.points.len() as u32, self.triangles.len() as u32);
+        self.uvs = match (self.uvs.take(), &other.uvs) {
+            (Some(mut own), Some(more)) => {
+                own.extend_from_slice(more);
+                Some(own)
+            }
+            _ => None,
+        };
+        self.points.extend_from_slice(&other.points);
+        self.triangles.extend(other.triangles.iter().map(|t| t.map(|i| i + first)));
+        self.normals.extend_from_slice(&other.normals);
+        self.parts.extend(other.parts.iter().map(|p| Part { first: p.first + from, ..p.clone() }));
+    }
+
     /// Points in the same place become one, triangles without area go, and what hangs together becomes a part.
     pub(crate) fn from_raw(name: &str, raw: Raw) -> Self {
         let size = raw.points.iter().fold([Vec3::INFINITY, Vec3::NEG_INFINITY], |[a, b], p| [a.min(*p), b.max(*p)]);

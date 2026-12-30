@@ -4,6 +4,7 @@
 mod area;
 mod decal;
 mod file;
+mod form;
 mod layers;
 mod order;
 mod own;
@@ -15,6 +16,7 @@ mod store;
 pub use area::{Area, How, Piece, Sides};
 pub use decal::Decal;
 pub use file::{FileError, open, save};
+pub use form::{Form, FormMemory, FormPart, Outline, What, with_forms};
 pub use layers::*;
 pub use order::Where;
 pub use own::OwnRecipe;
@@ -95,6 +97,8 @@ impl Default for Bake {
 pub struct Project {
     pub name: String,
     pub retopo: Retopo,
+    /// Text and shapes, beside the model.
+    pub forms: Vec<Form>,
     pub uv: app_uv::Settings,
     pub bake: Bake,
     /// The lowest first.
@@ -163,7 +167,7 @@ impl Project {
     }
 }
 
-/// What the project is about. It never changes, so undo does not copy it.
+/// What the project is about, as triangles. Undo does not copy it.
 #[derive(Clone, Default)]
 pub struct Model {
     pub source: Arc<Source>,

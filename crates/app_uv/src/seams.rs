@@ -1,7 +1,7 @@
 //! Where to cut. By itself at sharp turns, then more where a piece would stretch, and always as he has marked it.
 
 use crate::Settings;
-use crate::flat::{Laid, lay_flat};
+use crate::flat::{Laid, folds_over, lay_flat, seen};
 use crate::tubes::{rod, tube};
 use app_mesh::{Edges, NONE, QuadMesh};
 use app_retopo::steps::{line, nearest_edge};
@@ -42,13 +42,18 @@ fn pieces(faces: &[u32], edges: &Edges, through: impl Fn(u32, u32, u32) -> bool)
 
 type Cut = (Vec<bool>, Vec<Vec<u32>>, Vec<Vec<[Vec2; 4]>>);
 
-pub fn cut_up(mesh: &QuadMesh, edges: &Edges, settings: &Settings) -> Cut {
+pub fn cut_up(mesh: &QuadMesh, edges: &Edges, settings: &Settings, side: &[u8]) -> Cut {
     let normal: Vec<Vec3> = (0..mesh.faces.len()).map(|f| mesh.area_normal(f).normalize_or_zero()).collect();
     let limit = settings.angle.to_radians().cos();
     let mut is_seam: Vec<bool> =
         edges.faces.iter().map(|&[f, g]| g == NONE || normal[f as usize].dot(normal[g as usize]) < limit).collect();
     // What he has marked, and what follows from it.
     let mut held: HashMap<u32, bool> = HashMap::new();
+    for (e, &[f, g]) in edges.faces.iter().enumerate() {
+        if g != NONE && side.get(f as usize) != side.get(g as usize) {
+            held.insert(e as u32, true);
+        }
+    }
     for mark in &settings.marks {
         let Some(e) = nearest_edge(mesh, edges, mark.at, mark.along) else { continue };
         let all = if mark.whole { line_or_as_far(mesh, edges, e) } else { vec![e] };
@@ -67,10 +72,18 @@ pub fn cut_up(mesh: &QuadMesh, edges: &Edges, settings: &Settings) -> Cut {
     // What was cut out of a long closed piece, by one of its quads.
     let mut rods: HashSet<u32> = HashSet::new();
     let mut done: Vec<(Vec<u32>, Laid)> = Vec::new();
+    // The front of a text or a shape: whole, as he drew it.
+    let front = |faces: &[u32]| {
+        let own = side.get(*faces.first()? as usize).filter(|s| matches!(s, 1 | 2))?;
+        if faces.iter().all(|f| side.get(*f as usize) == Some(own)) { seen(mesh, faces) } else { None }
+    };
     for round in 0..8 {
         let laid: Vec<(Vec<u32>, HashSet<u32>, Option<Laid>)> = todo
             .into_par_iter()
             .map(|faces| {
+                if let Some(l) = front(&faces) {
+                    return (faces, HashSet::new(), Some(l));
+                }
                 let cuts = open_up(edges, &faces, &is_seam);
                 let lay = |c: &HashSet<u32>| lay_flat(mesh, edges, &faces, |e| is_seam[e as usize] || c.contains(&e));
                 if let Some(c) = join_rims(mesh, edges, &faces, &is_seam) {
@@ -99,7 +112,8 @@ pub fn cut_up(mesh: &QuadMesh, edges: &Edges, settings: &Settings) -> Cut {
                 .iter()
                 .flat_map(|&f| edges.of_face[f as usize])
                 .any(|e| e != NONE && (is_seam[e as usize] || edges.faces[e as usize][1] == NONE));
-            let is_good = good && !is_closed;
+            let is_over = good && !is_closed && laid.as_ref().is_some_and(|l| folds_over(mesh, &faces, &l.at));
+            let is_good = good && !is_closed && !is_over;
             let ends = if is_closed || (!is_good && !is_tube) { rod(mesh, edges, &faces, &normal) } else { None };
             let parts = if (is_good && ends.is_none()) || faces.len() < 2 || (round > 5 && laid.is_some()) {
                 vec![]

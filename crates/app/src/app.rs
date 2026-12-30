@@ -59,6 +59,14 @@ pub struct Doc {
     baked: Option<app_project::Bake>,
 }
 
+impl Doc {
+    /// What the title shows: the file it is saved in, or what it was opened from.
+    pub fn name(&self) -> String {
+        let file = self.path.as_ref().and_then(|p| p.file_stem()).map(|n| n.to_string_lossy().into_owned());
+        file.unwrap_or_else(|| self.store.get().name.clone())
+    }
+}
+
 pub struct Toast {
     pub icon: &'static str,
     pub words: String,
@@ -71,6 +79,8 @@ pub struct Toast {
 pub struct Chosen {
     pub step: Option<u64>,
     pub part: Option<u32>,
+    /// Text or a shape.
+    pub form: Option<u64>,
     pub layer: Option<u64>,
     /// Others that are chosen with it.
     pub more: Vec<u64>,
@@ -155,6 +165,16 @@ pub struct App {
     /// His own recipes, with the files they lie in.
     pub own: Vec<(PathBuf, app_project::OwnRecipe)>,
     pub thumbs: crate::picture::Thumbs,
+    /// Every font on the computer, when they have been looked through.
+    pub fonts: Arc<std::sync::OnceLock<app_outline::Fonts>>,
+    /// The words of the text he has chosen are to be written in at once.
+    pub focus_words: bool,
+    /// He has just written: the camera makes room for it.
+    pub follow_words: bool,
+    /// Something was added: show it when it is there.
+    pub show_new: bool,
+    /// What he looks for among the fonts.
+    pub font_search: String,
     pub toast: Option<Toast>,
     /// How far the quads have come, 0 to 1, when they are being laid.
     pub laying: Option<f32>,
@@ -252,6 +272,11 @@ impl App {
             shelf: crate::shelf::Pictures::new(&cc.egui_ctx),
             own: crate::own::read(),
             thumbs: Default::default(),
+            fonts: Default::default(),
+            focus_words: false,
+            follow_words: false,
+            show_new: false,
+            font_search: String::new(),
             toast: None,
             laying: None,
             baking: None,
@@ -271,6 +296,11 @@ impl App {
         };
         app.set_light();
         app.scan_library();
+        let fonts = app.fonts.clone();
+        app.post.away(move |post| {
+            let _ = fonts.set(app_outline::Fonts::system());
+            post.ctx.request_repaint();
+        });
         if app.take_up() {
             return Ok(app);
         }
@@ -397,18 +427,23 @@ impl App {
     }
 
     pub fn pick(&mut self, want: Want) {
-        let name = self.project().map(|p| p.name.clone()).unwrap_or_default();
+        let name = self.doc.as_ref().map(Doc::name).unwrap_or_default();
         self.post.away(move |post| {
             // For trying the program out where no one can press in a dialog.
             if let Some(folder) = std::env::var_os("FORM_ANSWER").map(PathBuf::from) {
-                let path = if want == Want::ExportTo { folder } else { folder.join("test.form") };
+                let path = if want == Want::ExportTo {
+                    folder
+                } else {
+                    folder.join(if want == Want::Drawing { "test.svg" } else { "test.form" })
+                };
                 post.send(News::Picked(want, path));
                 return;
             }
             let dialog = rfd::FileDialog::new();
-            let models = ["glb", "gltf", "obj", "stl"];
+            let models = ["glb", "gltf", "obj", "stl", "svg"];
             let path = match want {
-                Want::Model => dialog.add_filter("GLB, OBJ, STL", &models).pick_file(),
+                Want::Model => dialog.add_filter("GLB, OBJ, STL, SVG", &models).pick_file(),
+                Want::Drawing => dialog.add_filter("SVG", &["svg"]).pick_file(),
                 Want::Project => dialog.add_filter(label("app.name"), &["form"]).pick_file(),
                 Want::SaveAs => {
                     dialog.add_filter(label("app.name"), &["form"]).set_file_name(format!("{name}.form")).save_file()
@@ -431,7 +466,7 @@ impl App {
         let Some(d) = &self.doc else { return };
         let (project, loaded) = (d.store.get().clone(), d.loaded.clone());
         self.post.away(move |post| {
-            post.send(match app_project::save(&path, &project, &loaded.model) {
+            post.send(match app_project::save(&path, &project, &loaded.base) {
                 Ok(()) => News::Saved { project, path },
                 Err(e) => News::Failed(format!("error.{}", e.code())),
             });
@@ -475,6 +510,10 @@ impl App {
                     self.go_on(&kept);
                 }
             }
+            News::Drawing(form) => {
+                self.busy = None;
+                self.add_form(*form);
+            }
             News::Saved { project, path } => {
                 if let Some(d) = &mut self.doc {
                     d.store.mark_saved(&project);
@@ -489,8 +528,19 @@ impl App {
             }
             News::Shaped(shaped) => {
                 let Some(d) = &mut self.doc else { return };
-                if !Arc::ptr_eq(&shaped.loaded, &d.loaded) {
+                if !Arc::ptr_eq(&shaped.loaded.base.source, &d.loaded.base.source) {
                     return;
+                }
+                // Text or shapes have changed: what the quads lie on is another.
+                if !Arc::ptr_eq(&shaped.loaded, &d.loaded) {
+                    let was_empty = d.loaded.model.source.points.is_empty();
+                    d.loaded = shaped.loaded.clone();
+                    self.engine.set_model(&d.loaded.model, &d.loaded.tree);
+                    // What he writes stays in sight.
+                    let is_written = std::mem::take(&mut self.follow_words) && d.loaded.pieces.is_empty();
+                    if std::mem::take(&mut self.show_new) || was_empty || is_written {
+                        self.camera.frame(d.loaded.model.source.bounds());
+                    }
                 }
                 self.engine.set_surface(&shaped.surface);
                 d.shaped = Some(shaped);
@@ -518,6 +568,7 @@ impl App {
                     self.save_to(path);
                 }
                 Want::ExportTo => self.export(path),
+                Want::Drawing => self.bring_drawing(path),
             },
         }
     }
@@ -528,7 +579,7 @@ impl App {
     pub fn is_shaped(&self) -> bool {
         self.doc.as_ref().is_some_and(|d| {
             let now = d.store.get();
-            d.shaped.as_ref().is_some_and(|s| !s.quick && s.project.retopo == now.retopo && s.project.uv == now.uv)
+            d.shaped.as_ref().is_some_and(|s| !s.quick && is_same_shape(&s.project, now))
         })
     }
 
@@ -544,9 +595,9 @@ impl App {
         let Some(d) = &mut self.doc else { return };
         let now = d.store.get().clone();
         let quick = d.store.is_dragging() && self.workspace == Workspace::Retopo;
-        let is_asked = d.asked.as_ref().is_some_and(|(p, q)| *q == quick && p.retopo == now.retopo && p.uv == now.uv)
+        let is_asked = d.asked.as_ref().is_some_and(|(p, q)| *q == quick && is_same_shape(p, &now))
             // What is there already needs no quick look.
-            || quick && d.asked.as_ref().is_some_and(|(p, _)| p.retopo == now.retopo && p.uv == now.uv);
+            || quick && d.asked.as_ref().is_some_and(|(p, _)| is_same_shape(p, &now));
         if !is_asked && !is_moving_island {
             d.asked = Some((now.clone(), quick));
             self.shaper.ask(d.loaded.clone(), now.clone(), quick);
@@ -707,7 +758,7 @@ impl eframe::App for App {
             self.leaving = Some(Leaving::Quit);
         }
         if let Some(path) = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned())) {
-            self.open(path);
+            if work::is_drawing(&path) && self.doc.is_some() { self.bring_drawing(path) } else { self.open(path) }
         }
         self.keys(ui);
         self.look_after_updates(ui);
@@ -737,6 +788,11 @@ impl eframe::App for App {
         self.settings.write();
         self.keep_layouts();
     }
+}
+
+/// Whether both give the same quads and the same flat map.
+fn is_same_shape(a: &Project, b: &Project) -> bool {
+    a.retopo == b.retopo && a.forms == b.forms && a.uv == b.uv
 }
 
 /// A part of the window that draws nothing outside itself.

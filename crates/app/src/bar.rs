@@ -68,7 +68,7 @@ impl App {
 
     fn file_menu(&mut self, ui: &mut Ui) {
         let (name, is_saved) = match &self.doc {
-            Some(d) => (d.store.get().name.clone(), d.store.is_saved() && d.path.is_some()),
+            Some(d) => (d.name(), d.store.is_saved() && d.path.is_some()),
             None => (label("app.name").to_owned(), true),
         };
         let words = ui.painter().layout_no_wrap(name.clone(), Type::Strong.font(), tokens::TEXT).size().x.min(220.0);

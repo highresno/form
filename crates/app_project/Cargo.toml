@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 app_mesh.workspace = true
+app_outline.workspace = true
 app_retopo.workspace = true
 app_uv.workspace = true
 glam.workspace = true

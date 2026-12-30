@@ -53,6 +53,10 @@ impl App {
                         Step::Move { at, by, radius } => (vec![*at, *at + *by], radius.max(size * 0.08)),
                         Step::AddLoop { at, .. } | Step::RemoveLoop { at, .. } => (vec![*at], size * 0.15),
                     }
+                } else if let Some(id) = self.chosen.form {
+                    let own = source.parts.iter().enumerate().filter(|(i, _)| d.loaded.form_of(*i as u32) == Some(id));
+                    let all = own.flat_map(|(_, p)| p.first..p.first + p.count);
+                    (all.flat_map(|t| source.corners(t as usize)).collect(), 0.0)
                 } else {
                     let part = source.parts.get(self.chosen.part? as usize)?;
                     let all = part.first..part.first + part.count;

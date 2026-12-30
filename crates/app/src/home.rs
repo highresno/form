@@ -98,7 +98,7 @@ impl App {
         let done = std::fs::create_dir_all(&folder)
             .map_err(|e| e.to_string())
             .and_then(|()| {
-                app_project::save(&folder.join(WORK), d.store.get(), &d.loaded.model).map_err(|e| e.code().to_owned())
+                app_project::save(&folder.join(WORK), d.store.get(), &d.loaded.base).map_err(|e| e.code().to_owned())
             })
             .and_then(|()| serde_json::to_string(&kept).map_err(|e| e.to_string()))
             .and_then(|text| app_update::disk::write_whole(&folder.join(ABOUT), &text).map_err(|e| e.to_string()));
@@ -116,7 +116,7 @@ impl App {
         self.busy = Some("note.opening");
         self.post.away(move |post| match app_project::open(&folder.join(WORK)) {
             Ok((project, model)) => {
-                let loaded = work::load(std::sync::Arc::unwrap_or_clone(model.source));
+                let loaded = work::load(std::sync::Arc::unwrap_or_clone(model.source), &project.forms);
                 let path = kept.path.clone();
                 let restored = Some(Restored(kept));
                 post.send(News::Opened { project: Box::new(project), loaded: loaded.into(), path, restored });

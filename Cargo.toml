@@ -9,6 +9,7 @@ license = "UNLICENSED"
 publish = false
 
 [workspace.dependencies]
+app_outline = { path = "crates/app_outline" }
 app_mesh = { path = "crates/app_mesh" }
 app_retopo = { path = "crates/app_retopo" }
 app_uv = { path = "crates/app_uv" }

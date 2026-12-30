@@ -118,10 +118,18 @@ pub struct Shape {
 }
 
 impl Shape {
-    /// `parts`: what `lay_part` gave, by number.
-    pub fn put_together(retopo: &Retopo, model: &Model, parts: &[Option<Arc<QuadMesh>>], ground: &Bvh) -> Self {
+    /// `parts`: what `lay_part` gave, by number. `forms`: the quads of text and shapes. `ground`: all that is there.
+    pub fn put_together(
+        retopo: &Retopo,
+        model: &Model,
+        parts: &[Option<Arc<QuadMesh>>],
+        forms: &[QuadMesh],
+        ground: &Bvh,
+    ) -> Self {
         if retopo.keep {
-            return Self { mesh: as_it_is(&model.source), idle: vec![] };
+            let mut mesh = as_it_is(&model.source);
+            forms.iter().for_each(|f| mesh.append(f));
+            return Self { mesh, idle: vec![] };
         }
         let mut free = QuadMesh::default();
         for (i, part) in parts.iter().enumerate() {
@@ -131,6 +139,7 @@ impl Shape {
                 free.append(part);
             }
         }
+        forms.iter().for_each(|f| free.append(f));
         let mut idle = Vec::new();
         let mirrors = mirrors(retopo, model);
         for item in retopo.steps.iter().filter(|s| s.on && !s.step.is_before()) {
@@ -207,12 +216,30 @@ fn as_it_is(source: &Source) -> QuadMesh {
     mesh
 }
 
+/// The front, the back and what is between them, for every face of a text or a shape. The bevel belongs to what it
+/// lies around.
+fn sides_of(mesh: &QuadMesh, fronts: &[Option<Vec3>]) -> Vec<u8> {
+    if fronts.iter().all(Option::is_none) {
+        return Vec::new();
+    }
+    let side = |f: usize| {
+        let Some(front) = fronts.get(mesh.part[f] as usize).copied().flatten() else { return 0 };
+        match mesh.area_normal(f).normalize_or_zero().dot(front) {
+            d if d > 0.03 => 1,
+            d if d < -0.03 => 2,
+            _ => 3,
+        }
+    };
+    (0..mesh.faces.len()).map(side).collect()
+}
+
 impl Surface {
-    pub fn new(mesh: QuadMesh, project: &Project, source: Option<&Source>) -> Self {
+    /// `fronts`: for parts that are text or shapes, which way their front looks.
+    pub fn new(mesh: QuadMesh, project: &Project, source: Option<&Source>, fronts: &[Option<Vec3>]) -> Self {
         let given = source.filter(|s| project.retopo.keep && s.uvs.is_some() && project.uv.marks.is_empty());
         let unwrap = match given.and_then(|s| given_map(&mesh, s)) {
             Some(u) => u,
-            None => app_uv::unwrap(&mesh, &project.uv),
+            None => app_uv::unwrap_sides(&mesh, &project.uv, &sides_of(&mesh, fronts)),
         };
         Self::with(mesh, unwrap, project.uv.angle)
     }

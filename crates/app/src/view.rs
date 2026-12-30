@@ -3,7 +3,6 @@
 use crate::app::{App, Show, Workspace, inside};
 use crate::camera::Eye;
 use crate::tools::{Hold, Hover, Part, Tool, line, path};
-use crate::work::Want;
 use app_docking::Panel;
 use app_engine::{Channel, Line, Look, Mode, Scene};
 use app_labels::label;
@@ -12,8 +11,8 @@ use app_project::mirrors;
 use app_retopo::steps::Step;
 use app_ui_kit::tokens::{self, Type};
 use app_ui_kit::{
-    Pick, Spec, button, chip, dropdown, icon_button, icon_button_at, menu_heading, menu_row, menu_under, segmented,
-    separator, text, tool_button, value_small,
+    Pick, Spec, chip, dropdown, icon_button, icon_button_at, menu_heading, menu_row, menu_under, segmented, separator,
+    text, tool_button, value_small,
 };
 use egui::{Align2, Color32, Key, PointerButton, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
 use glam::{Mat4, Vec3};
@@ -109,15 +108,14 @@ impl App {
 
     /// In an empty project: what he can begin with.
     fn first_thing(&mut self, ui: &mut Ui, rect: Rect) {
-        if self.doc.as_ref().is_none_or(|d| !d.loaded.model.source.points.is_empty()) {
+        let is_empty = |d: &crate::app::Doc| d.loaded.base.source.points.is_empty() && d.store.get().forms.is_empty();
+        if !self.doc.as_ref().is_some_and(is_empty) {
             return;
         }
-        let place = Rect::from_center_size(rect.center(), vec2(150.0, tokens::CONTROL));
-        let layout = egui::Layout::centered_and_justified(egui::Direction::LeftToRight);
+        let place = Rect::from_center_size(rect.center(), vec2(150.0, 4.0 * (tokens::CONTROL + tokens::SPACE_2)));
+        let layout = egui::Layout::top_down_justified(egui::Align::Center);
         let mut own = ui.new_child(egui::UiBuilder::new().max_rect(place).layout(layout));
-        if button(&mut own, Some("cube"), label("action.open_model"), true).clicked() {
-            self.ask_open(Want::Model);
-        }
+        self.first_things(&mut own);
     }
 
     /// The mouse on a picture: the camera first, then the tool. The same in both views.
@@ -420,7 +418,7 @@ impl App {
     fn step_lines(&self, to: &mut Vec<Line>) {
         let Some(d) = self.doc.as_ref().filter(|_| self.workspace == Workspace::Retopo) else { return };
         let retopo = &d.store.get().retopo;
-        let mirrors = mirrors(retopo, &d.loaded.model);
+        let mirrors = mirrors(retopo, d.loaded.main());
         for item in retopo.steps.iter().filter(|s| s.on) {
             let is_chosen = self.chosen.step == Some(item.id);
             let (points, width) = match &*item.step {

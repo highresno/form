@@ -12,9 +12,9 @@ mod values;
 
 pub use buttons::{button, chip, icon_button, icon_button_at, round, segmented, tab, tool_button, wide_button};
 pub use icons::{exists, icon};
-pub use menu::{Pick, dropdown, menu_heading, menu_on_right, menu_row, menu_under, separator};
+pub use menu::{Pick, dropdown, dropdown_button, menu_heading, menu_on_right, menu_row, menu_under, separator};
 pub use picker::{color_field, swatch};
-pub use rows::{Row, heading, line, list_row, name_field, note_line, plate, toggle, words};
+pub use rows::{Row, heading, line, list_row, name_field, note_line, plate, search_field, toggle, words, words_field};
 pub use values::{Did, Spec, value, value_small};
 
 use egui::{Align2, Color32, Painter, Pos2, Rect, Response, Ui};

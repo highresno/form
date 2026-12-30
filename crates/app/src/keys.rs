@@ -154,6 +154,12 @@ impl App {
                 _ => {}
             }
         }
+        if self.workspace == Workspace::Retopo
+            && let Some(id) = self.chosen.form
+            && hit(SHIFT, Key::D)
+        {
+            self.duplicate_form(id);
+        }
         if self.workspace != Workspace::Paint {
             return;
         }
@@ -252,7 +258,9 @@ impl App {
     pub fn delete_chosen(&mut self) {
         match self.workspace {
             Workspace::Retopo => {
-                if let Some(id) = self.chosen.step.take() {
+                if let Some(id) = self.chosen.form {
+                    self.delete_form(id);
+                } else if let Some(id) = self.chosen.step.take() {
                     self.edit("done.delete", |p| p.retopo.steps.retain(|s| s.id != id));
                 }
             }

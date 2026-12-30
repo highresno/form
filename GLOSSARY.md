@@ -2,7 +2,9 @@
 
 | Word | Means | Where |
 | --- | --- | --- |
-| Source | the model as it was opened | `app_mesh` |
+| Text and shapes, form | an outline with depth and bevel that can always be changed | `app_project::Form`, `panels/forms.rs` |
+| Sheet | one flat outline with its holes: a letter, a star | `app_outline::Sheet` |
+| Source | the model as it was opened, and the text and shapes beside it | `app_mesh` |
 | Quads | the new mesh | `QuadMesh` |
 | Step | one change on top of the automatic quads | `app_retopo::Step` |
 | Odd point | where not four quads meet | `field.rs` |

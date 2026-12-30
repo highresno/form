@@ -91,6 +91,25 @@ pub fn dropdown<T: Clone + PartialEq>(
     now: &T,
 ) -> Option<T> {
     let words = all.iter().find(|p| p.value == *now).map_or("", |p| p.words.as_str());
+    let r = under_button(ui, rect, id, words);
+    menu_under(&r, false, |ui| {
+        let mut out = None;
+        for p in all {
+            if menu_row(ui, p.icon, &p.words, "", p.value == *now, true) {
+                out = Some(p.value.clone());
+            }
+        }
+        out
+    })
+    .flatten()
+}
+
+/// What a dropdown looks like when it is closed, at the end of a row.
+pub fn dropdown_button(ui: &mut Ui, rect: Rect, id: &str, words: &str) -> Response {
+    under_button(ui, Some(rect), id, words)
+}
+
+fn under_button(ui: &mut Ui, rect: Option<Rect>, id: &str, words: &str) -> Response {
     let wide = ui.painter().layout_no_wrap(words.to_owned(), Type::Strong.font(), tokens::TEXT).size().x;
     let rect = match rect {
         Some(r) => Rect::from_min_max(
@@ -113,14 +132,5 @@ pub fn dropdown<T: Clone + PartialEq>(
         rect.width() - 28.0,
     );
     icon(ui.painter(), "down", pos2(rect.max.x - 12.0, rect.center().y), 12.0, tokens::TEXT_MUTED);
-    menu_under(&r, false, |ui| {
-        let mut out = None;
-        for p in all {
-            if menu_row(ui, p.icon, &p.words, "", p.value == *now, true) {
-                out = Some(p.value.clone());
-            }
-        }
-        out
-    })
-    .flatten()
+    r
 }

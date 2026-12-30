@@ -28,9 +28,9 @@ fn bench() -> Option<Bench> {
         .iter()
         .map(|l| lay_part(&pieces[l.part as usize], l).map(Arc::new))
         .collect();
-    let shape = Shape::put_together(&project.retopo, &model, &parts, &tree);
+    let shape = Shape::put_together(&project.retopo, &model, &parts, &[], &tree);
     engine.set_model(&model, &tree);
-    engine.set_surface(&Surface::new(shape.mesh, &project, Some(&model.source)));
+    engine.set_surface(&Surface::new(shape.mesh, &project, Some(&model.source), &[]));
     engine.start_baking(&project.bake);
     while engine.bake_more(Duration::from_secs(1)).is_some_and(|d| d < 1.0) {}
     project.add_layers(vec![Layer { color: [1.0, 0.0, 0.0], ..Layer::default() }], None);

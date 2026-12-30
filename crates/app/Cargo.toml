@@ -18,6 +18,7 @@ app_docking.workspace = true
 app_engine.workspace = true
 app_labels.workspace = true
 app_mesh.workspace = true
+app_outline.workspace = true
 app_project.workspace = true
 app_retopo.workspace = true
 app_ui_kit.workspace = true

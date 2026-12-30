@@ -69,8 +69,13 @@ pub struct Unwrap {
 }
 
 pub fn unwrap(mesh: &QuadMesh, settings: &Settings) -> Unwrap {
+    unwrap_sides(mesh, settings, &[])
+}
+
+/// `side`: a number for every face, or nothing. Between two that are not the same is a cut, unless he has joined them.
+pub fn unwrap_sides(mesh: &QuadMesh, settings: &Settings, side: &[u8]) -> Unwrap {
     let edges = mesh.edges();
-    let (is_seam, charts, flat) = seams::cut_up(mesh, &edges, settings);
+    let (is_seam, charts, flat) = seams::cut_up(mesh, &edges, settings, side);
     let packed = pack::pack(&charts, flat, mesh, settings.margin);
     let mut out = Unwrap { is_seam, island_of: vec![NONE; mesh.faces.len()], at: packed, ..Unwrap::default() };
     for (i, faces) in charts.into_iter().enumerate() {

@@ -23,6 +23,7 @@ impl App {
     pub fn retopo_list(&mut self, ui: &mut Ui, project: &Project) {
         scroll(ui, "retopo list", |ui| {
             self.card(ui, project);
+            self.form_list(ui, project);
             self.step_list(ui, project);
             self.part_list(ui, project);
             ui.add_space(16.0);
@@ -30,6 +31,10 @@ impl App {
     }
 
     pub fn retopo_values(&mut self, ui: &mut Ui, project: &Project) {
+        if let Some(form) = self.chosen.form.and_then(|id| project.forms.iter().find(|f| f.id == id)) {
+            self.form_values(ui, form);
+            return;
+        }
         scroll(ui, "retopo side", |ui| {
             if let Some(step) = self.chosen.step.filter(|id| project.retopo.steps.iter().any(|s| s.id == *id)) {
                 self.step_values(ui, project, step);
@@ -43,11 +48,14 @@ impl App {
 
     /// The way back from a step or a part to all of it.
     fn card(&mut self, ui: &mut Ui, project: &Project) {
-        let is_on = self.chosen.step.is_none() && self.chosen.part.is_none();
+        if self.has_only_forms() {
+            return;
+        }
+        let is_on = self.chosen.step.is_none() && self.chosen.part.is_none() && self.chosen.form.is_none();
         let row = Row { icon: Some("grid"), words: label("retopo.automatic"), on: is_on, tall: 40.0, ..Row::default() };
         let r = list_row(ui, "automatic", &row);
         if r.clicked() {
-            (self.chosen.step, self.chosen.part) = (None, None);
+            self.choose_shape(None, None, None);
         }
         let words = project.retopo.settings.quads.to_string();
         let at = r.rect.right_center() - vec2(tokens::SPACE_2, 0.0);
@@ -83,7 +91,7 @@ impl App {
             let r = list_row(ui, item.id, &row);
             let r = if is_idle { app_ui_kit::tip(r, label("step.idle")) } else { r };
             if r.clicked() {
-                (self.chosen.step, self.chosen.part) = (Some(item.id), None);
+                self.choose_shape(Some(item.id), None, None);
             }
             let [bin, eye] = ends(r.rect);
             let (icon, tip) = if item.on { ("eye", "action.hide") } else { ("eyeoff", "action.show") };
@@ -99,10 +107,18 @@ impl App {
     }
 
     fn part_list(&mut self, ui: &mut Ui, project: &Project) {
-        let head = line(ui, label("retopo.parts"));
         let Some(d) = &self.doc else { return };
         let loaded = d.loaded.clone();
-        let (counts, failed) = d.shaped.as_ref().map_or((vec![], vec![]), |s| (s.quads.clone(), s.failed.clone()));
+        // The letters of a text are not parts to him: he finds them under the text.
+        if loaded.pieces.is_empty() {
+            return;
+        }
+        let head = line(ui, label("retopo.parts"));
+        let (counts, failed) = self
+            .doc
+            .as_ref()
+            .and_then(|d| d.shaped.as_ref())
+            .map_or((vec![], vec![]), |s| (s.quads.clone(), s.failed.clone()));
         let any = !project.retopo.locked.is_empty();
         let [all] = ends(head);
         let (icon, tip) = if any { ("unlock", "action.unlock_all") } else { ("lock", "action.lock") };
@@ -110,7 +126,7 @@ impl App {
             self.edit("done.lock", |p| p.retopo.locked.clear());
         }
         // A model from a scan can have thousands.
-        for (i, part) in loaded.model.source.parts.iter().enumerate().take(400) {
+        for (i, part) in loaded.model.source.parts.iter().enumerate().take(loaded.pieces.len().min(400)) {
             let id = i as u32;
             let is_locked = project.retopo.locked.contains_key(&id);
             let is_failed = failed.contains(&id);
@@ -126,7 +142,7 @@ impl App {
             let r = list_row(ui, ("part", id), &row);
             let r = if is_failed { app_ui_kit::tip(r, label("retopo.failed")) } else { r };
             if r.clicked() {
-                (self.chosen.step, self.chosen.part) = (None, Some(id));
+                self.choose_shape(None, Some(id), None);
             }
             let [lock] = ends(r.rect);
             let (icon, tip) = if is_locked { ("lock", "action.unlock") } else { ("unlock", "action.lock") };
@@ -158,6 +174,11 @@ impl App {
     }
 
     fn whole_values(&mut self, ui: &mut Ui, project: &Project) {
+        if self.has_only_forms() {
+            heading(ui, label("form.all"));
+            self.numbers(ui);
+            return;
+        }
         heading(ui, label("retopo.automatic"));
         let (s, start) = (&project.retopo.settings, app_project::Retopo::default().settings);
         let mut quads = s.quads as f32;
@@ -177,6 +198,11 @@ impl App {
             self.edit("retopo.keep", |p| p.retopo.keep = !p.retopo.keep);
         }
         self.numbers(ui);
+    }
+
+    /// No model was opened: what is or will be here is text and shapes, which have quads of their own.
+    fn has_only_forms(&self) -> bool {
+        self.doc.as_ref().is_some_and(|d| d.loaded.pieces.is_empty())
     }
 
     fn numbers(&self, ui: &mut Ui) {

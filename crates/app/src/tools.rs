@@ -408,11 +408,13 @@ impl App {
             _ => false,
         });
         if let Some(step) = step {
-            (self.chosen.step, self.chosen.part) = (Some(step.id), None);
+            let id = step.id;
+            self.choose_shape(Some(id), None, None);
             return;
         }
         let part = self.under(eye, at).map(|p| d.loaded.model.source.part_of(p.2) as u32);
-        (self.chosen.step, self.chosen.part) = (None, part);
+        let form = part.and_then(|p| d.loaded.form_of(p));
+        self.choose_shape(None, part.filter(|_| form.is_none()), form);
     }
 
     fn press_loop(&mut self) {
@@ -429,7 +431,7 @@ impl App {
     pub fn add_step(&mut self, name: &'static str, step: Step) {
         let mut id = None;
         self.edit(name, |p| id = Some(p.add_step(step)));
-        (self.chosen.step, self.chosen.part) = (id, None);
+        self.choose_shape(id, None, None);
     }
 
     fn press_seam(&mut self) {
@@ -569,7 +571,8 @@ impl App {
     fn end_step(&mut self, name: &'static str) {
         if let Some(d) = &mut self.doc {
             d.store.end_drag(name);
-            (self.chosen.step, self.chosen.part) = (d.store.get().retopo.steps.last().map(|s| s.id), None);
+            let last = d.store.get().retopo.steps.last().map(|s| s.id);
+            self.choose_shape(last, None, None);
         }
     }
 

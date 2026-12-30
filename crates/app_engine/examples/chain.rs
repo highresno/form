@@ -86,9 +86,9 @@ fn main() {
         .par_iter()
         .map(|l| lay_part(&pieces[l.part as usize], l).map(Arc::new))
         .collect();
-    let shape = Shape::put_together(&project.retopo, &model, &parts, &tree);
+    let shape = Shape::put_together(&project.retopo, &model, &parts, &[], &tree);
     println!("retopo {:?}: {} quads", time.elapsed(), shape.mesh.quad_count());
-    let surface = Surface::new(shape.mesh, &project, Some(&model.source));
+    let surface = Surface::new(shape.mesh, &project, Some(&model.source), &[]);
     println!("uv {:?}", time.elapsed());
     let mut engine = Engine::new(alone().expect("a card"));
     println!("engine {:?}", time.elapsed());

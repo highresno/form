@@ -130,6 +130,16 @@ mod tests {
     }
 
     #[test]
+    fn a_shape_opens_as_it_was_saved() {
+        let form = crate::Form { turn: 12.0, ..Default::default() };
+        let project = Project { forms: vec![form], ..Project::default() };
+        let path = std::env::temp_dir().join("form_text.form");
+        save(&path, &project, &Model::new(Source::default())).unwrap();
+        assert_eq!(open(&path).unwrap().0.forms, project.forms);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn a_mask_from_the_first_format_becomes_the_master() {
         let old = r#"{"id":4,"kind":"paint","hidden_first":true,"strokes":[
             {"to":"content","color":[1,0,0]},{"to":"mask","erase":false},{"to":"mask","erase":true}]}"#;

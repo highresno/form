@@ -2,7 +2,7 @@
 
 use app_mesh::{Edges, NONE, QuadMesh};
 use app_retopo::Solver;
-use glam::{DVec2, DVec3, Vec2};
+use glam::{DVec2, DVec3, Vec2, Vec3};
 use std::collections::HashMap;
 
 pub struct Laid {
@@ -15,6 +15,61 @@ impl Laid {
     pub fn empty(count: usize) -> Self {
         Self { at: vec![[Vec2::ZERO; 4]; count], flips: 0, stretch: 0.0 }
     }
+}
+
+/// Seen straight from the front, in one piece with its holes. None: something would lie over something else.
+pub fn seen(mesh: &QuadMesh, faces: &[u32]) -> Option<Laid> {
+    let out = faces.iter().map(|&f| mesh.area_normal(f as usize)).sum::<Vec3>().try_normalize()?;
+    let (x, y) = out.any_orthonormal_pair();
+    let at: Vec<[Vec2; 4]> = faces
+        .iter()
+        .map(|&f| {
+            let mut at = [Vec2::ZERO; 4];
+            for (p, &v) in at.iter_mut().zip(QuadMesh::corners(&mesh.faces[f as usize])) {
+                let q = mesh.points[v as usize];
+                *p = Vec2::new(q.dot(x), q.dot(y));
+            }
+            at
+        })
+        .collect();
+    let is_turned = faces.iter().any(|&f| mesh.area_normal(f as usize).dot(out) <= 0.0);
+    (!is_turned && !folds_over(mesh, faces, &at)).then_some(Laid { at, flips: 0, stretch: 0.0 })
+}
+
+/// Whether a piece lies over itself: then two places on the model would share what is painted.
+pub fn folds_over(mesh: &QuadMesh, faces: &[u32], at: &[[Vec2; 4]]) -> bool {
+    const N: usize = 384;
+    let shape = |i: usize| &at[i][..QuadMesh::corners(&mesh.faces[faces[i] as usize]).len()];
+    let all = || (0..faces.len()).flat_map(shape);
+    let low = all().fold(Vec2::INFINITY, |a, p| a.min(*p));
+    let high = all().fold(Vec2::NEG_INFINITY, |a, p| a.max(*p));
+    let one = (high - low).max_element() / N as f32;
+    if !(one.is_finite() && one > 0.0) {
+        return false;
+    }
+    let mut taken = vec![false; N * N];
+    let mut twice = 0;
+    for i in 0..faces.len() {
+        let c = shape(i);
+        let n = c.len();
+        let (a, b) = c.iter().fold((Vec2::INFINITY, Vec2::NEG_INFINITY), |(a, b), p| (a.min(*p), b.max(*p)));
+        let (a, b) = ((a - low) / one, (b - low) / one);
+        for y in a.y as usize..(b.y as usize + 1).min(N) {
+            for x in a.x as usize..(b.x as usize + 1).min(N) {
+                let p = low + Vec2::new(x as f32 + 0.5, y as f32 + 0.5) * one;
+                // Well inside, so that neighbours do not count.
+                let is_in = (0..n).all(|k| {
+                    let way = c[(k + 1) % n] - c[k];
+                    way.perp_dot(p - c[k]) > way.length() * one * 0.05
+                });
+                if is_in {
+                    twice += usize::from(taken[y * N + x]);
+                    taken[y * N + x] = true;
+                }
+            }
+        }
+    }
+    twice > 3
 }
 
 /// A triangle of the piece: its corners, and where they are in its own plane.

@@ -67,7 +67,7 @@ impl App {
         let Some(shaped) = &d.shaped else { return };
         let surface = shaped.surface.clone();
         let names: Vec<String> = d.loaded.model.source.parts.iter().map(|p| p.name.clone()).collect();
-        let files = Files { folder, name: safe(&project.name), size: project.bake.size };
+        let files = Files { folder, name: safe(&d.name()), size: project.bake.size };
         self.busy = Some("export.working");
         self.settings.write();
         self.post.away(move |post| {
