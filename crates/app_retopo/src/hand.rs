@@ -50,7 +50,7 @@ pub struct Picked {
     pub faces: BTreeSet<u32>,
 }
 
-fn sides(face: &[u32; 4]) -> impl Iterator<Item = (u32, u32)> + '_ {
+pub(crate) fn sides(face: &[u32; 4]) -> impl Iterator<Item = (u32, u32)> + '_ {
     let c = QuadMesh::corners(face);
     (0..c.len()).map(move |i| (c[i], c[(i + 1) % c.len()]))
 }
@@ -176,20 +176,20 @@ impl Picked {
 /// A mirror: which way it looks, and where it stands.
 pub type Mirror = (usize, f32);
 
-fn flipped(mut p: Vec3, (axis, at): Mirror) -> Vec3 {
+pub(crate) fn flipped(mut p: Vec3, (axis, at): Mirror) -> Vec3 {
     p[axis] = 2.0 * at - p[axis];
     p
 }
 
 /// Finds the point at a place.
-struct Near<'a> {
+pub(crate) struct Near<'a> {
     mesh: &'a QuadMesh,
     cells: HashMap<[i32; 3], Vec<u32>>,
     near: f32,
 }
 
 impl<'a> Near<'a> {
-    fn new(mesh: &'a QuadMesh, near: f32) -> Self {
+    pub fn new(mesh: &'a QuadMesh, near: f32) -> Self {
         let mut cells: HashMap<[i32; 3], Vec<u32>> = HashMap::with_capacity(mesh.points.len());
         for (i, p) in mesh.points.iter().enumerate() {
             cells.entry(Self::cell(*p, near)).or_default().push(i as u32);
@@ -201,7 +201,7 @@ impl<'a> Near<'a> {
         (p / near).to_array().map(|x| x.floor() as i32)
     }
 
-    fn at(&self, p: Vec3) -> Option<u32> {
+    pub fn at(&self, p: Vec3) -> Option<u32> {
         let [x, y, z] = Self::cell(p, self.near);
         let far = |i: &u32| self.mesh.points[*i as usize].distance(p);
         let around = (0..27).filter_map(|k| {

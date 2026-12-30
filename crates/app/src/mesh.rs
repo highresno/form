@@ -9,6 +9,7 @@ use app_labels::label;
 use app_mesh::{Bvh, Edges, NONE, QuadMesh};
 use app_project::{Hand, mirrors};
 use app_retopo::hand::{Element, Follow, HandMesh, Kind, Picked, edge_loop, ends, followers, near_of, on_both_sides};
+use app_retopo::pen::{Dot, Open, open_edges};
 use app_retopo::steps::{Step, apply_on_all_sides};
 use app_ui_kit::tokens;
 use egui::{Color32, Key, PointerButton, Pos2, Ui};
@@ -18,7 +19,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// How near the pointer a point or an edge is taken.
-const NEAR: f32 = 12.0;
+pub const NEAR: f32 = 12.0;
 /// Shorter than this is a click.
 const LEAST: f32 = 4.0;
 /// With more points than this only those of the face under the pointer are looked at.
@@ -51,10 +52,23 @@ impl MeshLook {
     }
 }
 
+/// Which of the points, edges and faces under the pointer count.
+#[derive(Clone, Copy, Default)]
+pub struct Only {
+    /// Of the edges, those with a face on one side.
+    pub open: bool,
+    /// Not what is seen from behind, through a hole.
+    pub front: bool,
+}
+
 /// What the edges of a mesh are, and how much of it is his to change: text and shapes have quads of their own.
 pub struct Topo {
-    faces: Vec<[u32; 4]>,
+    pub faces: Vec<[u32; 4]>,
     pub edges: Edges,
+    /// The edges with a face on one side only.
+    pub open: Vec<Open>,
+    /// Where the points were when the free sides of the edges were found.
+    places: Vec<Vec3>,
     points: usize,
 }
 
@@ -88,9 +102,12 @@ pub struct Held {
     name: &'static str,
     has_moved: bool,
     snaps: bool,
-    before: Picked,
+    pub before: Picked,
     /// When he lets go where he pressed: only this one is chosen.
     click: Option<Element>,
+    /// The pen holds this one. It becomes one with the point he lets go over.
+    pub pen: Option<u32>,
+    pub weld: Option<u32>,
 }
 
 impl PartialEq for Held {
@@ -99,15 +116,36 @@ impl PartialEq for Held {
     }
 }
 
-fn with(color: Color32, part: f32) -> Color32 {
+pub fn with(color: Color32, part: f32) -> Color32 {
     let [r, g, b, _] = color.to_array();
     Color32::from_rgba_unmultiplied(r, g, b, (part * 255.0) as u8)
 }
 
-fn to_line(p: Pos2, a: Pos2, b: Pos2) -> (f32, f32) {
+pub fn to_line(p: Pos2, a: Pos2, b: Pos2) -> (f32, f32) {
     let d = b - a;
     let t = ((p - a).dot(d) / d.length_sq().max(1e-9)).clamp(0.0, 1.0);
     (p.distance(a + d * t), t)
+}
+
+/// Points that become one, and the same behind every mirror.
+fn both_groups(mesh: &QuadMesh, own: Vec<u32>, mirrors: &[(usize, f32)], near: f32) -> Vec<Vec<u32>> {
+    let mut groups = vec![own];
+    for &mirror in mirrors {
+        for group in std::mem::take(&mut groups) {
+            let points = Picked { kind: Kind::Point, points: group.iter().copied().collect(), ..Picked::default() };
+            let both = on_both_sides(mesh, &points, &[mirror], near).points;
+            let twin: Vec<u32> = both.iter().copied().filter(|p| !points.points.contains(p)).collect();
+            let (axis, at) = mirror;
+            let crosses = group.iter().any(|p| (mesh.points[*p as usize][axis] - at).abs() < near);
+            // On the mirror, or on both sides of it: all of it becomes one.
+            if crosses || twin.len() < group.len() {
+                groups.push(both.into_iter().collect());
+            } else {
+                groups.extend([group, twin]);
+            }
+        }
+    }
+    groups
 }
 
 impl App {
@@ -127,7 +165,7 @@ impl App {
     }
 
     /// What is on the screen is what he works on, and not how it was a moment ago.
-    fn is_in_step(&self) -> bool {
+    pub fn is_in_step(&self) -> bool {
         let Some(d) = &self.doc else { return false };
         let Some(s) = &d.shaped else { return false };
         let (now, seen) = (&d.store.get().retopo, &s.project.retopo);
@@ -142,19 +180,21 @@ impl App {
         let first = self.first_form_part();
         let mesh = self.work_mesh()?;
         let count = mesh.part.iter().position(|p| *p >= first).unwrap_or(mesh.faces.len());
-        if let Some(t) = &self.topo
-            && t.faces == mesh.faces[..count]
-        {
+        let faces = &mesh.faces[..count];
+        let old = self.topo.as_ref().filter(|t| t.faces == faces);
+        if let Some(t) = old.filter(|t| t.places == mesh.points) {
             return Some(t.clone());
         }
-        let own = QuadMesh { faces: mesh.faces[..count].to_vec(), ..QuadMesh::default() };
-        let points = own.faces.iter().flat_map(|f| QuadMesh::corners(f)).max().map_or(0, |p| *p as usize + 1);
-        let topo = Arc::new(Topo { edges: own.edges(), faces: own.faces, points });
+        let own = QuadMesh { points: mesh.points.clone(), faces: faces.to_vec(), part: Vec::new() };
+        let edges = old.map_or_else(|| own.edges(), |t| t.edges.clone());
+        let points = own.faces.iter().flat_map(QuadMesh::corners).max().map_or(0, |p| *p as usize + 1);
+        let open = open_edges(&own, &edges);
+        let topo = Arc::new(Topo { edges, open, places: own.points, faces: own.faces, points });
         self.topo = Some(topo.clone());
         Some(topo)
     }
 
-    fn mirrors_now(&self) -> Vec<(usize, f32)> {
+    pub fn mirrors_now(&self) -> Vec<(usize, f32)> {
         self.doc.as_ref().map(|d| mirrors(&d.store.get().retopo, d.loaded.main())).unwrap_or_default()
     }
 
@@ -174,7 +214,7 @@ impl App {
     // ---- what is under the pointer ----
 
     /// Nothing lies in front of it.
-    fn is_seen(&self, eye: &Eye, p: Vec3) -> bool {
+    pub fn is_seen(&self, eye: &Eye, p: Vec3) -> bool {
         let Some(d) = &self.doc else { return false };
         let Some(at) = eye.point(p) else { return false };
         let ray = eye.ray(at);
@@ -190,6 +230,10 @@ impl App {
 
     /// The point, edge or face at a place on the screen.
     pub fn element_at(&mut self, eye: &Eye, at: Pos2) -> Option<Element> {
+        self.near_element(eye, at, self.picked.kind, Only::default())
+    }
+
+    pub fn near_element(&mut self, eye: &Eye, at: Pos2, kind: Kind, only: Only) -> Option<Element> {
         if !self.is_in_step() {
             return None;
         }
@@ -198,11 +242,19 @@ impl App {
         let shaped = d.shaped.as_ref()?;
         let face = shaped.hit(eye.ray(at)).filter(|(p, ..)| self.is_seen(eye, *p)).map(|(.., t)| shaped.face(t));
         let face = face.filter(|f| (*f as usize) < topo.faces.len());
-        let kind = self.picked.kind;
-        if kind == Kind::Face {
-            return face.map(Element::Face);
-        }
         let mesh = self.work_mesh()?;
+        let is_front = |f: usize| mesh.area_normal(f).dot(eye.towards(mesh.center(f))) > 0.0;
+        if kind == Kind::Face {
+            return face.filter(|f| !only.front || is_front(*f as usize)).map(Element::Face);
+        }
+        let has_front = |e: Element| {
+            let own: Vec<u32> = match e {
+                Element::Point(p) => vec![p],
+                Element::Edge(e) => e.to_vec(),
+                Element::Face(_) => Vec::new(),
+            };
+            topo.faces.iter().enumerate().any(|(f, face)| own.iter().all(|p| face.contains(p)) && is_front(f))
+        };
         let screen = |i: u32| eye.point(mesh.points[i as usize]);
         let mut near: Vec<(f32, Element, Vec3)> = Vec::new();
         let is_many = topo.points > MANY;
@@ -220,6 +272,9 @@ impl App {
         } else {
             let mut look = |e: u32| {
                 let [a, b] = topo.edges.ends[e as usize];
+                if only.open && topo.edges.faces[e as usize][1] != NONE {
+                    return;
+                }
                 let (Some(p), Some(q)) = (screen(a), screen(b)) else { return };
                 let (far, t) = to_line(at, p, q);
                 if far < NEAR {
@@ -236,7 +291,10 @@ impl App {
             }
         }
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
-        near.into_iter().take(12).find(|(.., p)| self.is_seen(eye, *p)).map(|(_, e, _)| e)
+        near.into_iter()
+            .take(12)
+            .find(|(_, e, p)| self.is_seen(eye, *p) && (!only.front || has_front(*e)))
+            .map(|(_, e, _)| e)
     }
 
     // ---- choosing ----
@@ -375,12 +433,13 @@ impl App {
             _ => picked.clear(),
         }
         self.picked = picked;
+        self.pen.dots.clear();
     }
 
     // ---- changing ----
 
     /// What he sees becomes his, as part of what is being done. Gives the new number of every point.
-    fn take_in_hand(&mut self) -> Option<Vec<u32>> {
+    pub fn take_in_hand(&mut self) -> Option<Vec<u32>> {
         if self.is_by_hand() {
             return Some((0..self.work_mesh()?.points.len() as u32).collect());
         }
@@ -397,18 +456,18 @@ impl App {
         Some(new)
     }
 
-    fn hand(&self) -> Option<Arc<HandMesh>> {
+    pub fn hand(&self) -> Option<Arc<HandMesh>> {
         self.doc.as_ref()?.store.get().retopo.hand.as_ref().map(|h| h.0.clone())
     }
 
-    fn put_hand(&mut self, mesh: HandMesh) {
+    pub fn put_hand(&mut self, mesh: HandMesh) {
         if let Some(d) = &mut self.doc {
             d.store.drag(|p| p.retopo.hand = Some(Hand::new(mesh)));
         }
     }
 
     /// One change of the mesh. When `change` gives false nothing has happened.
-    fn change_mesh(&mut self, name: &'static str, change: impl FnOnce(&mut HandMesh, &mut Picked) -> bool) -> bool {
+    pub fn change_mesh(&mut self, name: &'static str, change: impl FnOnce(&mut HandMesh, &mut Picked) -> bool) -> bool {
         if !self.is_in_step() && !self.is_by_hand() {
             return false;
         }
@@ -481,7 +540,7 @@ impl App {
     }
 
     /// What is chosen follows the pointer from now on.
-    fn take_hold(&mut self, grab: Grab, from: Pos2, by_key: bool, name: &'static str) {
+    pub fn take_hold(&mut self, grab: Grab, from: Pos2, by_key: bool, name: &'static str) {
         let before = self.picked.clone();
         let Some(mesh) = self.work_mesh() else { return };
         let points = self.picked.all_points(mesh);
@@ -522,6 +581,8 @@ impl App {
             snaps,
             before,
             click: None,
+            pen: None,
+            weld: None,
         }));
         self.hold_flat = false;
     }
@@ -548,6 +609,10 @@ impl App {
             held.base = base;
         }
         held.has_moved = true;
+        if held.pen.is_some() {
+            let own: Vec<u32> = held.follow.iter().map(|f| f.point).collect();
+            held.weld = self.point_near(eye, to, &own);
+        }
         let mirrors = self.mirrors_now();
         let mut mesh = (*held.base).clone();
         let new = self.new_places(eye, &held, to, step);
@@ -622,6 +687,9 @@ impl App {
 
     pub fn release_mesh(&mut self) {
         let Hold::Mesh(held) = std::mem::take(&mut self.hold) else { return };
+        if held.has_moved && held.pen.is_some() {
+            self.weld(&held);
+        }
         let Some(d) = &mut self.doc else { return };
         if held.has_moved {
             d.store.end_drag(held.name);
@@ -636,6 +704,31 @@ impl App {
             }
             None => self.picked = held.before,
         }
+        if let Some(p) = held.pen {
+            self.put_dots(&[Dot::Point(p)]);
+        }
+    }
+
+    /// The point he held becomes one with the one he let go over, and the same behind every mirror.
+    fn weld(&mut self, held: &Held) {
+        let (Some(to), Some(lead), Some(hand)) = (held.weld, held.follow.first().map(|f| f.lead), self.hand()) else {
+            return;
+        };
+        let mirrors = self.mirrors_now();
+        // Who belongs together is found while no two points lie in the same place.
+        let groups = both_groups(&held.base.mesh, vec![to, lead], &mirrors, near_of(self.size()));
+        let groups: Vec<(Vec<u32>, Vec3)> = groups
+            .into_iter()
+            .filter_map(|g| {
+                let stays = g.iter().find(|p| !held.follow.iter().any(|f| f.point == **p)).or(g.first())?;
+                let at = *held.base.mesh.points.get(*stays as usize)?;
+                Some((g, at))
+            })
+            .collect();
+        let mut mesh = Arc::unwrap_or_clone(hand);
+        mesh.merge(&groups);
+        self.put_hand(mesh);
+        self.pen.dots.clear();
     }
 
     /// Everything is as it was before he took hold.
@@ -702,7 +795,7 @@ impl App {
         }
     }
 
-    fn say_choose(&mut self, code: &str) {
+    pub fn say_choose(&mut self, code: &str) {
         self.say("cursor", label(code).to_owned());
     }
 
@@ -775,24 +868,7 @@ impl App {
         let ground = self.doc.as_ref().filter(|_| self.snaps()).map(|d| d.loaded.tree.clone());
         self.change_mesh("done.merge", |hand, picked| {
             let own: Vec<u32> = picked.all_points(&hand.mesh).into_iter().collect();
-            let mut groups = vec![own];
-            for &mirror in &mirrors {
-                for group in std::mem::take(&mut groups) {
-                    let points =
-                        Picked { kind: Kind::Point, points: group.iter().copied().collect(), ..Picked::default() };
-                    let both = on_both_sides(&hand.mesh, &points, &[mirror], near).points;
-                    let twin: Vec<u32> = both.iter().copied().filter(|p| !points.points.contains(p)).collect();
-                    let (axis, at) = mirror;
-                    let crosses = group.iter().any(|p| (hand.mesh.points[*p as usize][axis] - at).abs() < near);
-                    // On the mirror, or on both sides of it: all of it becomes one.
-                    if crosses || twin.len() < group.len() {
-                        groups.push(both.into_iter().collect());
-                    } else {
-                        groups.extend([group, twin]);
-                    }
-                }
-            }
-            let groups: Vec<(Vec<u32>, Vec3)> = groups
+            let groups: Vec<(Vec<u32>, Vec3)> = both_groups(&hand.mesh, own, &mirrors, near)
                 .into_iter()
                 .map(|g| {
                     let middle = g.iter().map(|p| hand.mesh.points[*p as usize]).sum::<Vec3>() / g.len() as f32;
@@ -872,6 +948,7 @@ impl App {
             return;
         }
         let Some(mesh) = self.work_mesh() else { return };
+        self.pen_marks(lines, fills);
         let mut face = |f: u32, color: Color32| {
             let Some(own) = mesh.faces.get(f as usize) else { return };
             let c: Vec<Vec3> = QuadMesh::corners(own).iter().map(|i| mesh.points[*i as usize]).collect();

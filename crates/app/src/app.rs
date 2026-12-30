@@ -118,6 +118,7 @@ pub struct App {
     pub show: Show,
     /// What is chosen of the mesh in Retopo.
     pub picked: app_retopo::hand::Picked,
+    pub pen: crate::pen::Pen,
     pub topo: Option<Arc<crate::mesh::Topo>>,
     pub live: Option<crate::mesh::Live>,
     /// Where he pressed to turn the view with the first button.
@@ -255,6 +256,7 @@ impl App {
             tool: [Tool::Select, Tool::Seam, Tool::Select, Tool::Brush],
             chosen: Chosen::default(),
             show: Show::Quads,
+            pen: Default::default(),
             picked: app_retopo::hand::Picked { kind: app_retopo::hand::Kind::Point, ..Default::default() },
             topo: None,
             live: None,
@@ -382,6 +384,11 @@ impl App {
     }
 
     pub fn undo(&mut self, back: bool) {
+        // Dots that are no face yet are not in the project: they go one by one.
+        if back && self.pen.dots.pop().is_some() {
+            self.hold = Hold::None;
+            return;
+        }
         let Some(d) = &mut self.doc else { return };
         self.hold = Hold::None;
         self.live = None;
@@ -409,6 +416,15 @@ impl App {
         self.cancel();
         self.hover = Hover::default();
         self.workspace = workspace;
+        let is_empty = |d: &Doc| {
+            let project = d.store.get();
+            project.retopo.is_by_hand()
+                && project.forms.is_empty()
+                && d.shaped.as_ref().is_some_and(|s| s.surface.mesh.faces.is_empty())
+        };
+        if workspace != Workspace::Retopo && self.doc.as_ref().is_some_and(is_empty) {
+            self.say("grid", label("note.no_quads").to_owned());
+        }
         if self.settings.workspace != workspace as usize {
             self.settings.workspace = workspace as usize;
             self.settings.write();
@@ -560,6 +576,7 @@ impl App {
                     baked: None,
                 });
                 self.picked.clear();
+                self.pen = Default::default();
                 self.flat = None;
                 self.pictures.iter_mut().for_each(Picture::forget);
                 if let Some(crate::work::Restored(kept)) = restored {

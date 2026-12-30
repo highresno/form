@@ -332,7 +332,7 @@ impl App {
                     MeshLook::Parts => (Mode::Parts, look.quads, look.triangles),
                 };
                 look.part = self.chosen.part;
-                look.lift = if look.under { 0.02 } else { 0.0025 };
+                look.lift = if look.under { self.lift() } else { 0.0025 };
             }
             Workspace::Uv => {
                 look.mode = Mode::Islands;
@@ -352,6 +352,18 @@ impl App {
             }
         }
         look
+    }
+
+    /// How far the quads are drawn in front of the model. Large ones lie further from it where it bends.
+    fn lift(&self) -> f32 {
+        let Some(shaped) = self.doc.as_ref().and_then(|d| d.shaped.as_ref()) else { return 0.02 };
+        let ends = &shaped.edges.ends;
+        if ends.is_empty() || ends.len() > 4000 {
+            return 0.02;
+        }
+        let points = &shaped.surface.mesh.points;
+        let all: f32 = ends.iter().map(|e| points[e[0] as usize].distance(points[e[1] as usize])).sum();
+        (all / ends.len() as f32 / self.size() * 0.7).clamp(0.02, 0.05)
     }
 
     pub fn island_now(&self) -> Option<u32> {
@@ -545,6 +557,10 @@ impl App {
             painter.rect_filled(rect, 0.0, shown(tokens::ACCENT, 0.08));
             painter.rect_stroke(rect, 0.0, Stroke::new(1.0, tokens::ACCENT), egui::StrokeKind::Middle);
         }
+        if let Hold::Pen(crate::pen::PenHold::Cut { from, to }) = self.hold {
+            painter.line_segment([from, to], Stroke::new(3.0, tokens::HALO));
+            painter.line_segment([from, to], Stroke::new(1.0, tokens::TEXT));
+        }
         if let Hold::Lasso(line) = &self.hold {
             painter.add(Shape::closed_line(line.clone(), Stroke::new(3.0, tokens::HALO)));
             painter.add(Shape::closed_line(line.clone(), Stroke::new(1.0, tokens::TEXT)));
@@ -575,6 +591,7 @@ impl App {
         let cursor = match (&self.hold, self.now_tool()) {
             (Hold::Turn(_) | Hold::Pan(_), _) => egui::CursorIcon::Grabbing,
             (_, Tool::Select) => egui::CursorIcon::Default,
+            (_, Tool::Pen | Tool::Knife) => egui::CursorIcon::Crosshair,
             _ if self.hover.at.is_some() => egui::CursorIcon::Crosshair,
             _ => egui::CursorIcon::Default,
         };

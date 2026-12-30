@@ -17,6 +17,8 @@ use std::sync::Arc;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tool {
     Select,
+    Pen,
+    Knife,
     Guide,
     Density,
     Move,
@@ -34,9 +36,17 @@ pub enum Tool {
 impl Tool {
     pub fn all(workspace: Workspace) -> &'static [Self] {
         match workspace {
-            Workspace::Retopo => {
-                &[Self::Select, Self::Guide, Self::Density, Self::Move, Self::AddLoop, Self::RemoveLoop, Self::Relax]
-            }
+            Workspace::Retopo => &[
+                Self::Select,
+                Self::Pen,
+                Self::Knife,
+                Self::Move,
+                Self::Relax,
+                Self::AddLoop,
+                Self::RemoveLoop,
+                Self::Guide,
+                Self::Density,
+            ],
             Workspace::Uv => &[Self::Seam, Self::Island],
             Workspace::Bake => &[],
             Workspace::Paint => &[Self::Brush, Self::Eraser, Self::Pick, Self::Decal],
@@ -46,6 +56,8 @@ impl Tool {
     pub fn code(self) -> &'static str {
         match self {
             Self::Select => "tool.select",
+            Self::Pen => "tool.pen",
+            Self::Knife => "tool.knife",
             Self::Guide => "tool.guide",
             Self::Density => "tool.density",
             Self::Move => "tool.tweak",
@@ -64,6 +76,8 @@ impl Tool {
     pub fn icon(self) -> &'static str {
         match self {
             Self::Select => "cursor",
+            Self::Pen => "pen",
+            Self::Knife => "knife",
             Self::Guide => "guide",
             Self::Density => "density",
             Self::Move => "move",
@@ -82,6 +96,8 @@ impl Tool {
     pub fn key(self) -> &'static str {
         match self {
             Self::Select => "V",
+            Self::Pen => "P",
+            Self::Knife => "K",
             Self::Guide => "D",
             Self::Density => "T",
             Self::Move => "Shift+W",
@@ -102,6 +118,8 @@ impl Tool {
                 (Tool::AddLoop, Modifiers::COMMAND, Key::R),
                 (Tool::RemoveLoop, Modifiers::SHIFT, Key::R),
                 (Tool::Select, NONE, Key::V),
+                (Tool::Pen, NONE, Key::P),
+                (Tool::Knife, NONE, Key::K),
                 (Tool::Guide, NONE, Key::D),
                 (Tool::Density, NONE, Key::T),
                 (Tool::Move, Modifiers::SHIFT, Key::W),
@@ -153,6 +171,7 @@ pub enum Hold {
     Lasso(Vec<Pos2>),
     /// Points of the mesh he works on by hand.
     Mesh(Box<crate::mesh::Held>),
+    Pen(crate::pen::PenHold),
     /// A rectangle around what he chooses of the mesh. `add`: to what is chosen already.
     Box {
         from: Pos2,
@@ -331,6 +350,11 @@ impl App {
             (Tool::Select, Some(eye)) if self.workspace == Workspace::Retopo => self.element_at(eye, at),
             _ => None,
         };
+        match (tool, eye) {
+            (Tool::Pen | Tool::Knife, Some(eye)) => self.pen_at(eye, at),
+            // What he had begun with the pen is left there.
+            _ => self.pen = Default::default(),
+        }
         let Some(shaped) = self.doc.as_ref().and_then(|d| d.shaped.as_ref()) else { return };
         match (tool, place) {
             (Tool::AddLoop | Tool::RemoveLoop | Tool::Seam, Some((p, _, t))) => {
@@ -385,6 +409,7 @@ impl App {
         match self.now_tool() {
             Tool::Select if self.workspace == Workspace::Retopo => self.select(ui, eye, at),
             Tool::Select => {}
+            Tool::Pen | Tool::Knife => self.press_pen(at),
             Tool::Guide | Tool::Density | Tool::Relax => {
                 if let Some(p) = place {
                     self.hold = Hold::Line(vec![p]);
@@ -539,6 +564,12 @@ impl App {
                     self.pull_mesh(eye, to, ui.input(|i| i.modifiers.command));
                 }
             }
+            Hold::Pen(held) => {
+                self.hold = Hold::Pen(held.clone());
+                if let Some(eye) = eye {
+                    self.pull_pen(eye, held, to);
+                }
+            }
             Hold::Box { from, add, click, .. } => self.hold = Hold::Box { from, to, add, click },
             Hold::Decal(held) => {
                 if let Some(eye) = eye {
@@ -611,6 +642,7 @@ impl App {
                 self.hold = Hold::Mesh(held);
                 self.release_mesh();
             }
+            Hold::Pen(held) => self.release_pen(held),
             Hold::Box { from, to, add, click } => {
                 if let Some(eye) = self.space_eye {
                     self.end_box(&eye, from, to, add, click);

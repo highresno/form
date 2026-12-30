@@ -8,6 +8,7 @@ pub mod hand;
 mod line_up;
 mod map;
 mod mirror;
+pub mod pen;
 mod pull;
 mod reach;
 mod solve;

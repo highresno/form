@@ -21,6 +21,8 @@ pub const LIST: &[(&str, &str)] = &[
     ("keys.fill_between", "F"),
     ("keys.loop", "Alt + click"),
     ("keys.choose_more", "Shift + click"),
+    ("tool.pen", "P"),
+    ("tool.knife", "K"),
     ("tool.tweak", "Shift + W"),
     ("action.frame_all", "F F, or Home"),
     ("keys.wire", "Shift + Z"),
@@ -132,6 +134,9 @@ impl App {
             if hit(*m, *key) && self.can_use(*tool) {
                 self.tool[self.workspace as usize] = *tool;
             }
+        }
+        if !self.pen.dots.is_empty() && hit(NONE, Key::Escape) {
+            self.pen.dots.clear();
         }
         self.mesh_keys(ui);
         self.view_keys(ui);

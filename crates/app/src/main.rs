@@ -16,6 +16,7 @@ mod mesh;
 mod own;
 mod pad;
 mod panels;
+mod pen;
 mod pick;
 mod picture;
 mod settings;

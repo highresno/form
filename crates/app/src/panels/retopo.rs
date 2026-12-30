@@ -42,6 +42,8 @@ enum Which {
     Automatic,
     File,
     Hand,
+    /// None yet: he draws them himself.
+    New,
 }
 
 impl App {
@@ -242,6 +244,10 @@ impl App {
         if retopo.hand.is_some() && !retopo.by_hand && in_line(ui, "grid", "action.use_hand") {
             self.use_mesh(Which::Hand);
         }
+        let is_new = retopo.is_by_hand() && retopo.hand.as_ref().is_some_and(|h| h.0.mesh.faces.is_empty());
+        if !is_new && in_line(ui, "pen", "action.draw_quads") {
+            self.use_mesh(Which::New);
+        }
         if !retopo.is_from_file() && in_line(ui, "cube", "action.use_own") {
             self.use_mesh(Which::File);
         }
@@ -260,13 +266,21 @@ impl App {
             Which::Automatic => ("action.make_quads", Some(false), false),
             Which::File => ("action.use_own", Some(true), false),
             Which::Hand => ("action.use_hand", None, true),
+            Which::New => ("action.draw_quads", Some(false), true),
         };
         self.edit(name, |p| {
             p.retopo.keep = keep.unwrap_or(p.retopo.keep);
             p.retopo.by_hand = by_hand;
+            if matches!(which, Which::New) {
+                p.retopo.hand = Some(app_project::Hand::new(Default::default()));
+                p.retopo.snap = None;
+            }
         });
         self.picked.clear();
         self.choose_shape(None, None, None);
+        if matches!(which, Which::New) {
+            self.tool[self.workspace as usize] = crate::tools::Tool::Pen;
+        }
     }
 
     /// No model was opened: what is or will be here is text and shapes, which have quads of their own.
